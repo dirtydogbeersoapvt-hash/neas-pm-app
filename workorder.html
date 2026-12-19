@@ -111,6 +111,11 @@
         return new Blob([bytes], { type: mime });
     }
 
+    function buildTelHref(phone) {
+        const cleaned = String(phone || '').replace(/[^+\d]/g, '');
+        return cleaned ? `tel:${cleaned}` : '';
+    }
+
     async function handleSiteMapUpload(event) {
         const file = event.target.files?.[0];
         event.target.value = '';
@@ -487,6 +492,7 @@
         const contactName = currentSite?.Contact_Name || currentSite?.Primary_Contact_Name || '';
         const contactPhone = currentSite?.Contact_Phone || currentSite?.Primary_Contact_Phone || '';
         const contactEmail = currentSite?.Contact_Email || currentSite?.Primary_Contact_Email || '';
+        const telHref = buildTelHref(contactPhone);
 
         const pullList = buildMaterialsPullList();
         const hasAnyMaterials = pullList.filters.length > 0 || pullList.belts.length > 0 || pullList.additional.length > 0;
@@ -563,7 +569,13 @@
                     </div>
                     <div>
                         <span class="text-[10px] font-bold uppercase text-slate-400 block">Site Contact</span>
-                        <span class="font-bold text-slate-800">${contactName || contactPhone || contactEmail ? `${esc(contactName)}${contactName && contactPhone ? ' • ' : ''}${esc(contactPhone)}${contactEmail ? `${contactName || contactPhone ? '<br>' : ''}<span class="text-[11px] font-normal text-slate-500">${esc(contactEmail)}</span>` : ''}` : '—'}</span>
+                        <div class="font-bold text-slate-800 space-y-0.5">
+                            ${!contactName && !contactPhone && !contactEmail ? '—' : `
+                                ${contactName ? `<div>${esc(contactName)}</div>` : ''}
+                                ${contactPhone ? (telHref ? `<div><a href="${esc(telHref)}" class="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 hover:underline"><i class="fa-solid fa-phone text-[10px]"></i><span>${esc(contactPhone)}</span></a></div>` : `<div>${esc(contactPhone)}</div>`) : ''}
+                                ${contactEmail ? `<div class="text-[11px] font-normal text-slate-500 break-all">${esc(contactEmail)}</div>` : ''}
+                            `}
+                        </div>
                     </div>
                 </div>
 
@@ -722,6 +734,8 @@
                     <div class="divide-y divide-slate-100">
                         ${sortedUnits.map(u => {
                             const eq = findEquipmentForUnit(u);
+                            const eqLoc = eq?.Equipment_Location || eq?.Location || '';
+                            const areaServed = eq?.Area_Served || '';
                             const tasksList = u.checklist || [];
                             const answered = tasksList.filter(isChecklistItemAnswered).length;
                             const fails = tasksList.filter(c => c.status === 'Fail').length;
@@ -741,7 +755,7 @@
                                             ${fails > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold">${fails} Fail</span>` : ''}
                                         </div>
                                         <div class="text-[11px] text-slate-600">
-                                            ${eq ? [eq.Manufacturer, eq.Model ? `Mod: ${eq.Model}` : '', eq.Location ? `Loc: ${eq.Location}` : ''].filter(Boolean).map(esc).join(' • ') : ''}
+                                            ${eq ? [eq.Manufacturer, eq.Model ? `Mod: ${eq.Model}` : '', eqLoc ? `Loc: ${eqLoc}` : '', areaServed ? `Area: ${areaServed}` : ''].filter(Boolean).map(esc).join(' • ') : ''}
                                             ${tasksList.length > 0 ? ` <span class="text-slate-400">•</span> <strong>${answered}/${tasksList.length}</strong> tasks answered` : ''}
                                         </div>
                                     </div>
@@ -1084,7 +1098,7 @@
                             </thead>
                             <tbody>
                                 ${units.map(u => {
-                                    const passC = (u.checklist || []).filter(c => c.status === 'Pass').length;
+                                    const passC = (u.checklist || []).filter(c => c.status === 'Pass' || c.status === 'Complete').length;
                                     const failC = (u.checklist || []).filter(c => c.status === 'Fail').length;
                                     return `
                                         <tr>
@@ -1103,6 +1117,8 @@
 
                 ${units.map(u => {
                     const eq = findEquipmentForUnit(u) || {};
+                    const eqLoc = eq.Equipment_Location || eq.Location || '';
+                    const areaServed = eq.Area_Served || '';
                     const hr = u.hvacReadings || {};
                     const hasVoltage = hr.l1l2 || hr.l2l3 || hr.l1l3;
                     const hasAmps = hr.blowerAmps || hr.comp1Amps || hr.condFanAmps || hr.inducerAmps;
@@ -1113,7 +1129,7 @@
                             <div class="border-b-2 border-slate-800 pb-2 flex items-center justify-between">
                                 <div>
                                     <h2 class="text-lg font-extrabold font-mono">${esc(u.equipmentTag)} — ${esc(u.equipmentType)}</h2>
-                                    <p class="text-slate-600">${[eq.Manufacturer, eq.Model ? `Model: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : '', eq.Location ? `Loc: ${eq.Location}` : ''].filter(Boolean).map(esc).join(' • ')}</p>
+                                    <p class="text-slate-600">${[eq.Manufacturer, eq.Model ? `Model: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : '', eqLoc ? `Loc: ${eqLoc}` : '', areaServed ? `Area Served: ${areaServed}` : ''].filter(Boolean).map(esc).join(' • ')}</p>
                                 </div>
                                 <div class="text-right text-[11px] text-slate-500">
                                     <div>WO #${esc(currentWo.woNumber)}</div>
@@ -1144,7 +1160,7 @@
                                         const displayResult = item.status || (isMultiRecorded ? 'Recorded' : '—');
                                         const resultCls = item.status === 'Fail'
                                             ? 'text-rose-700 bg-rose-50'
-                                            : (item.status === 'Pass' || isMultiRecorded ? 'text-emerald-700' : 'text-slate-500');
+                                            : (item.status === 'Pass' || item.status === 'Complete' || isMultiRecorded ? 'text-emerald-700' : 'text-slate-500');
                                         const showOil = Boolean(item.isOil && !/\boil\b/i.test(item.Task_Description || ''));
 
                                         return `

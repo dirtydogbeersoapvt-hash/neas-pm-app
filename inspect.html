@@ -451,7 +451,17 @@ function getTaskCardType(item) {
         `;
     }
 
+   function isOilFuelSelected() {
+        const list = localUnit?.checklist || [];
+        const fuelTask = list.find(c => getTaskCardType(c) === 'fuel');
+        if (fuelTask) {
+            return fuelTask.status !== 'N/A' && Array.isArray(fuelTask.fuelTypes) && fuelTask.fuelTypes.includes('Fuel Oil');
+        }
+        return /\boil\b/i.test(currentEquipment?.Fuel_Source || '');
+    }
+
     function renderTaskCard(item, idx) {
+        if (item.isOil && !isOilFuelSelected()) return '';
         const type = getTaskCardType(item);
         const errMsg = validationErrors.get(item.id) || '';
         const borderCls = errMsg
@@ -964,6 +974,7 @@ function getTaskCardType(item) {
        ===================================================================== */
     function validateChecklist() {
         const errors = new Map();
+        const oilSelected = isOilFuelSelected();
 
         localUnit.checklist.forEach(item => {
             const type = getTaskCardType(item);
@@ -1107,7 +1118,9 @@ function getTaskCardType(item) {
         const batch = db.batch();
         let failCount = 0;
 
+       const oilSelected = isOilFuelSelected();
         localUnit.checklist.forEach(item => {
+            if (item.isOil && !oilSelected) return;
             if (item.status === 'Fail') {
                 failCount++;
                 const defDocId = `${currentWo.id}__${localUnit.eqId}__${item.id}`.replace(/[\/\\.#$\[\]\s]+/g, '_').slice(0, 120);

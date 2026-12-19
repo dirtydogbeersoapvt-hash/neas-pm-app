@@ -997,6 +997,10 @@ function getTaskCardType(item) {
         const oilSelected = isOilFuelSelected();
 
         localUnit.checklist.forEach(item => {
+            if (item.isOil && !oilSelected) return;
+            const type = getTaskCardType(item);        
+
+        localUnit.checklist.forEach(item => {
             const type = getTaskCardType(item);
             const st = item.status || '';
 

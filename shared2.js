@@ -2,12 +2,12 @@
    1. FIREBASE CONFIGURATION (PASTE YOUR KEYS HERE)
    ===================================================================== */
 const FIREBASE_CONFIG = {
-    apiKey: "PASTE_YOUR_API_KEY",
-    authDomain: "PASTE_YOUR_AUTH_DOMAIN",
-    projectId: "PASTE_YOUR_PROJECT_ID",
-    storageBucket: "PASTE_YOUR_STORAGE_BUCKET",
-    messagingSenderId: "PASTE_YOUR_MESSAGING_SENDER_ID",
-    appId: "PASTE_YOUR_APP_ID"
+    apiKey: "AIzaSyDDZFIH-4EkZ3vXvRvKkQPEOwzk1_MuxZ0",
+  authDomain: "neas-pm-report-manager.firebaseapp.com",
+  projectId: "neas-pm-report-manager",
+  storageBucket: "neas-pm-report-manager.firebasestorage.app",
+  messagingSenderId: "1015685833636",
+  appId: "1:1015685833636:web:390c4486539e9c9e985731"
 };
 
 const COMPANY_INFO = {

@@ -120,7 +120,7 @@
         const isImage = file.type.startsWith('image/');
 
         if (!isPdf && !isImage) {
-            return showToast('Please upload an image or PDF file.', 'error');
+            return showToast('Please upload a PDF or image file.', 'error');
         }
 
         try {
@@ -457,6 +457,14 @@
         });
     }
 
+    function isChecklistItemAnswered(c) {
+        if (!c) return false;
+        if (c.status) return true;
+        if (Array.isArray(c.fuelTypes) && c.fuelTypes.length > 0) return true;
+        if (Array.isArray(c.controlTypes) && c.controlTypes.length > 0) return true;
+        return false;
+    }
+
     /* =====================================================================
        MAIN WORK ORDER RENDER
        ===================================================================== */
@@ -715,7 +723,7 @@
                         ${sortedUnits.map(u => {
                             const eq = findEquipmentForUnit(u);
                             const tasksList = u.checklist || [];
-                            const answered = tasksList.filter(c => c.status).length;
+                            const answered = tasksList.filter(isChecklistItemAnswered).length;
                             const fails = tasksList.filter(c => c.status === 'Fail').length;
                             const rowBg = u.completed ? 'bg-emerald-50/70 hover:bg-emerald-100/60' : 'hover:bg-slate-50';
 
@@ -934,6 +942,85 @@
         window.print();
     }
 
+    function renderPdfTaskDetails(item) {
+        const parts = [];
+
+        if (Array.isArray(item.voltageEntries) && item.status !== 'N/A') {
+            item.voltageEntries.forEach(e => {
+                if (!e.ratedVoltage && !e.l1l2 && !e.l2l3 && !e.l1l3) return;
+                const comp = e.component === 'Other' ? (e.componentOther || 'Other') : (e.component || 'Unit');
+                const meta = [e.phase, e.ratedVoltage].filter(Boolean).join(', ');
+                const vals = [
+                    e.l1l2 ? `L1-L2: ${e.l1l2}V` : '',
+                    e.l2l3 ? `L2-L3: ${e.l2l3}V` : '',
+                    e.l1l3 ? `L1-L3: ${e.l1l3}V` : ''
+                ].filter(Boolean).join(' | ');
+                parts.push(`<div class="font-mono text-[11px]"><strong>${esc(comp)}${meta ? ` (${esc(meta)})` : ''}:</strong> ${esc(vals)}</div>`);
+            });
+        }
+
+        if (Array.isArray(item.amperageEntries) && item.status !== 'N/A') {
+            item.amperageEntries.forEach(e => {
+                if (!e.fla && !e.l1 && !e.l2 && !e.l3) return;
+                const comp = e.component === 'Other' ? (e.componentOther || 'Other') : (e.component || 'Unit');
+                const vals = [
+                    e.fla ? `FLA: ${e.fla}A` : '',
+                    e.l1 ? `L1: ${e.l1}A` : '',
+                    e.l2 ? `L2: ${e.l2}A` : '',
+                    e.l3 ? `L3: ${e.l3}A` : ''
+                ].filter(Boolean).join(' | ');
+                parts.push(`<div class="font-mono text-[11px]"><strong>${esc(comp)}:</strong> ${esc(vals)}</div>`);
+            });
+        }
+
+        if (Array.isArray(item.fuelTypes) && item.fuelTypes.length > 0 && item.status !== 'N/A') {
+            const list = item.fuelTypes.map(f => (f === 'Other' && item.fuelOther) ? `Other (${item.fuelOther})` : f);
+            parts.push(`<div class="text-[11px]"><strong>Fuel:</strong> ${esc(list.join(', '))}</div>`);
+        }
+
+        if (Array.isArray(item.controlTypes) && item.controlTypes.length > 0 && item.status !== 'N/A') {
+            const list = item.controlTypes.map(c => (c === 'Other' && item.controlOther) ? `Other (${item.controlOther})` : c);
+            parts.push(`<div class="text-[11px]"><strong>Controls:</strong> ${esc(list.join(', '))}</div>`);
+        }
+
+        if (Array.isArray(item.tempEntries) && item.status !== 'N/A') {
+            item.tempEntries.forEach(e => {
+                if (!e.val1 && !e.val2 && !e.diff) return;
+                const isShSc = e.type === 'Superheat / Subcool';
+                const vals = isShSc
+                    ? [e.val1 ? `Line: ${e.val1}°F` : '', e.val2 ? `Sat: ${e.val2}°F` : '', e.diff ? `Diff: ${e.diff}°F` : ''].filter(Boolean).join(' | ')
+                    : [e.val1 ? `Ret: ${e.val1}°F` : '', e.val2 ? `Sup: ${e.val2}°F` : '', e.diff ? `ΔT: ${e.diff}°F` : ''].filter(Boolean).join(' | ');
+                parts.push(`<div class="font-mono text-[11px]"><strong>${esc(e.type || 'Temp')}:</strong> ${esc(vals)}</div>`);
+            });
+        }
+
+        const r = item.readings || {};
+        const combParts = [
+            r.o2 ? `O₂:${r.o2}%` : '',
+            r.co2 ? `CO₂:${r.co2}%` : '',
+            r.co ? `CO:${r.co}ppm` : '',
+            r.stackTemp ? `Stack:${r.stackTemp}°F` : '',
+            r.efficiency ? `Eff:${r.efficiency}%` : ''
+        ].filter(Boolean).join(', ');
+        if (combParts) {
+            parts.push(`<div class="font-mono text-[11px]">${esc(combParts)}</div>`);
+        }
+
+        if (item.reading) {
+            parts.push(`<div><strong>${esc(item.Reading_Label || 'Reading')}:</strong> ${esc(item.reading)} ${esc(item.Reading_Unit || '')}</div>`);
+        }
+
+        if (item.notes) {
+            parts.push(`<div class="mt-0.5">${esc(item.notes)}</div>`);
+        }
+
+        if ((item.photos || []).length > 0) {
+            parts.push(`<div class="flex flex-wrap gap-1.5 mt-1.5">${item.photos.map(src => `<img src="${typeof src === 'string' ? src : src.dataUrl}" class="w-20 h-20 object-cover rounded border border-slate-300">`).join('')}</div>`);
+        }
+
+        return parts.join('');
+    }
+
     function printCustomerPdf() {
         const printEl = document.getElementById('print-container');
         if (!printEl) return;
@@ -1048,40 +1135,36 @@
                                     <tr>
                                         <th class="p-2 border border-slate-300 w-20">Result</th>
                                         <th class="p-2 border border-slate-300">Inspection Task</th>
-                                        <th class="p-2 border border-slate-300 w-56">Readings &amp; Notes</th>
+                                        <th class="p-2 border border-slate-300 w-64">Readings &amp; Notes</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     ${(u.checklist || []).map(item => {
-                                        const r = item.readings || {};
-                                        const combParts = item.Task_Group_Mode === 'Combustion_Analysis'
-                                            ? [r.o2 ? `O₂:${r.o2}%` : '', r.co2 ? `CO₂:${r.co2}%` : '', r.co ? `CO:${r.co}ppm` : '', r.stackTemp ? `Stack:${r.stackTemp}°F` : '', r.efficiency ? `Eff:${r.efficiency}%` : ''].filter(Boolean).join(', ')
-                                            : '';
+                                        const isMultiRecorded = !item.status && ((item.fuelTypes || []).length > 0 || (item.controlTypes || []).length > 0);
+                                        const displayResult = item.status || (isMultiRecorded ? 'Recorded' : '—');
+                                        const resultCls = item.status === 'Fail'
+                                            ? 'text-rose-700 bg-rose-50'
+                                            : (item.status === 'Pass' || isMultiRecorded ? 'text-emerald-700' : 'text-slate-500');
+                                        const showOil = Boolean(item.isOil && !/\boil\b/i.test(item.Task_Description || ''));
+
                                         return `
                                             <tr class="avoid-break">
-                                                <td class="p-2 border border-slate-300 font-bold ${item.status === 'Fail' ? 'text-rose-700 bg-rose-50' : (item.status === 'Pass' ? 'text-emerald-700' : 'text-slate-500')}">${esc(item.status || '—')}</td>
+                                                <td class="p-2 border border-slate-300 font-bold ${resultCls}">${esc(displayResult)}</td>
                                                 <td class="p-2 border border-slate-300">
-                                                    <div class="font-bold">${esc(item.Task_Description)}</div>
+                                                    <div class="font-bold">
+                                                        ${esc(item.Task_Description)}
+                                                        ${showOil ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] uppercase">Oil</span>' : ''}
+                                                    </div>
                                                     ${(item.subTasks || []).length > 0 ? `<ul class="list-disc pl-4 text-[11px] text-slate-600 mt-1">${item.subTasks.map(st => `<li>${esc(st)}</li>`).join('')}</ul>` : ''}
                                                 </td>
-                                                <td class="p-2 border border-slate-300">
-                                                    ${item.reading ? `<div><strong>${esc(item.Reading_Label || 'Reading')}:</strong> ${esc(item.reading)} ${esc(item.Reading_Unit || '')}</div>` : ''}
-                                                    ${combParts ? `<div class="font-mono text-[11px]">${esc(combParts)}</div>` : ''}
-                                                    ${item.notes ? `<div class="mt-0.5">${esc(item.notes)}</div>` : ''}
-                                                    ${(item.photos || []).length > 0 ? `<div class="flex flex-wrap gap-1.5 mt-1.5">${item.photos.map(src => `<img src="${typeof src === 'string' ? src : src.dataUrl}" class="w-20 h-20 object-cover rounded border border-slate-300">`).join('')}</div>` : ''}
+                                                <td class="p-2 border border-slate-300 space-y-1">
+                                                    ${renderPdfTaskDetails(item)}
                                                 </td>
                                             </tr>
                                         `;
                                     }).join('')}
                                 </tbody>
                             </table>
-
-                            ${(u.extraReadings || []).length > 0 ? `
-                                <div class="avoid-break">
-                                    <strong>Additional Readings:</strong>
-                                    <ul class="list-disc pl-5 mt-1">${u.extraReadings.map(r => `<li><strong>${esc(r.label)}:</strong> ${esc(r.value)} ${esc(r.unit || '')}</li>`).join('')}</ul>
-                                </div>
-                            ` : ''}
 
                             ${(u.extraPhotos || []).length > 0 ? `
                                 <div class="avoid-break">

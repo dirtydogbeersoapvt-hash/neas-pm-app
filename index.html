@@ -11,9 +11,7 @@
         body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background-color: #f1f5f9; color: #0f172a; }
     </style>
 
-    <!-- Firebase Compat SDKs -->
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
     <script src="shared.js"></script>
 </head>
@@ -36,7 +34,6 @@
     });
 
     function subscribeToData() {
-        // Real-time listener for Work Orders
         db.collection('workOrders').orderBy('createdAt', 'desc').onSnapshot((snap) => {
             workOrders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
             renderWorkOrders();
@@ -45,7 +42,6 @@
             showToast('Failed to load Work Orders from Firebase.', 'error');
         });
 
-        // Supporting collections for site names, tech names, and New WO modal
         db.collection('sites').onSnapshot((snap) => {
             sites = snap.docs.map(d => ({ id: d.id, ...d.data() }));
             renderWorkOrders();
@@ -229,7 +225,6 @@
                         notes: '',
                         reading: '',
                         readings: {},
-                        controls: [],
                         photos: []
                     };
                     combinedBuckets.set(key, bucket);
@@ -253,7 +248,6 @@
                     notes: '',
                     reading: '',
                     readings: {},
-                    controls: [],
                     photos: []
                 });
             }

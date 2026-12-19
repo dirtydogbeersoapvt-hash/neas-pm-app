@@ -32,10 +32,11 @@
     let activeTab = getHashTab();
 
     // Fail Queue filters & sort
-    let defStatusFilter = 'Open';
+    let defStatusFilter = 'Active';
     let defTechFilter = 'All';
     let defSortBy = 'status';
     let defSearch = '';
+    let selectedModalStatus = '';
 
     // Office Review filters & sort
     let reviewFilter = 'Pending Office Review';
@@ -53,17 +54,26 @@
         ['Manufacturer', 'Manufacturer'],
         ['Model', 'Model #'],
         ['Serial', 'Serial #'],
-        ['Location', 'Location'],
+        ['Location', 'Equipment Location'],
+        ['Area_Served', 'Area Served'],
         ['Filter_Size', 'Filter Size'],
         ['Filter_Qty', 'Filter Qty'],
         ['Belt_Size', 'Belt Size'],
         ['Belt_Qty', 'Belt Qty']
     ];
 
+    const DEF_STATUS_OPTIONS = [
+        'Open',
+        'Open / In Progress',
+        'Quoted / In Progress',
+        'Resolved'
+    ];
+
     const DEF_STATUS_RANK = {
         'Open': 1,
-        'Quoted / In Progress': 2,
-        'Resolved': 3
+        'Open / In Progress': 2,
+        'Quoted / In Progress': 3,
+        'Resolved': 4
     };
 
     const WO_STATUS_RANK = {
@@ -106,6 +116,19 @@
             subscribeToQueues();
         }
     });
+
+    function formatDateTime(val) {
+        if (!val) return '—';
+        const d = new Date(val);
+        if (Number.isNaN(d.getTime())) return String(val);
+        return d.toLocaleString('en-US', {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit'
+        });
+    }
 
     function updateSidebarHighlight() {
         document.querySelectorAll('#app-sidebar nav a').forEach(a => {
@@ -206,6 +229,18 @@
         return deficiencies.filter(d => myWoIds.has(d.woId) || (myName && d.reportedBy === myName));
     }
 
+    function getDeficiencyNotesList(d) {
+        const list = Array.isArray(d?.officeNotes) ? [...d.officeNotes] : [];
+        if (d?.officeNote && !list.some(n => n.text === d.officeNote)) {
+            list.unshift({
+                text: d.officeNote,
+                author: d.updatedBy || 'Office Admin',
+                timestamp: d.updatedAt || d.reportedAt || ''
+            });
+        }
+        return list;
+    }
+
     function renderQueuesPage() {
         const main = document.getElementById('main-content');
         if (!main) return;
@@ -213,7 +248,7 @@
         const admin = isAdmin();
         const activeDefCount = getVisibleDeficiencies().filter(d => {
             const st = d.status || 'Open';
-            return st === 'Open' || st === 'Quoted / In Progress';
+            return st === 'Open' || st === 'Open / In Progress' || st === 'Quoted / In Progress';
         }).length;
         const pendingReviewCount = workOrders.filter(w => w.status === 'Pending Office Review').length;
         const pendingChangeCount = changeQueue.filter(c => (c.status || 'Pending') === 'Pending').length;
@@ -273,6 +308,13 @@
     /* =====================================================================
        TAB 1: FAIL QUEUE (DEFICIENCIES)
        ===================================================================== */
+    function getDefStatusBadge(st) {
+        if (st === 'Resolved') return 'bg-emerald-100 text-emerald-800';
+        if (st === 'Quoted / In Progress') return 'bg-amber-100 text-amber-800';
+        if (st === 'Open / In Progress') return 'bg-blue-100 text-blue-800';
+        return 'bg-rose-100 text-rose-800';
+    }
+
     function renderDeficienciesTab() {
         const admin = isAdmin();
         const visible = getVisibleDeficiencies();
@@ -284,9 +326,10 @@
                 if (defStatusFilter === 'Active' && st === 'Resolved') return false;
                 else if (defStatusFilter !== 'All' && defStatusFilter !== 'Active' && st !== defStatusFilter) return false;
                 if (admin && defTechFilter !== 'All' && String(d.reportedBy || '').trim() !== defTechFilter) return false;
+                const notesText = getDeficiencyNotesList(d).map(n => n.text).join(' ');
                 return matchesSearchQuery([
                     d.woNumber, d.customerSite, d.siteKey, d.equipmentTag,
-                    d.equipmentType, d.taskDescription, d.notes, d.reportedBy
+                    d.equipmentType, d.taskDescription, d.notes, d.reportedBy, notesText
                 ], defSearch);
             })
             .sort((a, b) => {
@@ -310,12 +353,6 @@
                 return (aRank - bRank) || String(b.reportedAt || '').localeCompare(String(a.reportedAt || ''));
             });
 
-        const statusBadge = (st) => {
-            if (st === 'Resolved') return 'bg-emerald-100 text-emerald-800';
-            if (st === 'Quoted / In Progress') return 'bg-amber-100 text-amber-800';
-            return 'bg-rose-100 text-rose-800';
-        };
-
         return `
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
@@ -324,8 +361,9 @@
                         placeholder="Search WO #, site, unit, task, notes..."
                         class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-64">
                     <select onchange="defStatusFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
-                        <option value="Open" ${defStatusFilter === 'Open' ? 'selected' : ''}>Open</option>
                         <option value="Active" ${defStatusFilter === 'Active' ? 'selected' : ''}>Open &amp; In Progress</option>
+                        <option value="Open" ${defStatusFilter === 'Open' ? 'selected' : ''}>Open</option>
+                        <option value="Open / In Progress" ${defStatusFilter === 'Open / In Progress' ? 'selected' : ''}>Open / In Progress</option>
                         <option value="Quoted / In Progress" ${defStatusFilter === 'Quoted / In Progress' ? 'selected' : ''}>Quoted / In Progress</option>
                         <option value="Resolved" ${defStatusFilter === 'Resolved' ? 'selected' : ''}>Resolved</option>
                         <option value="All" ${defStatusFilter === 'All' ? 'selected' : ''}>All Statuses</option>
@@ -358,18 +396,20 @@
                     ${filtered.map(d => {
                         const st = d.status || 'Open';
                         const photos = Array.isArray(d.photos) ? d.photos : [];
+                        const noteLog = getDeficiencyNotesList(d);
+
                         return `
                             <div class="bg-white rounded-2xl border ${st === 'Open' ? 'border-rose-200' : 'border-slate-200'} shadow-sm p-4 sm:p-5 space-y-3 text-xs">
                                 <div class="flex flex-wrap items-start justify-between gap-3">
                                     <div class="space-y-1">
                                         <div class="flex flex-wrap items-center gap-2">
-                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${statusBadge(st)}">${esc(st)}</span>
+                                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${getDefStatusBadge(st)}">${esc(st)}</span>
                                             <a href="workorder.html?id=${encodeURIComponent(d.woId || '')}" class="font-mono font-extrabold text-blue-600 hover:underline">WO #${esc(d.woNumber)}</a>
                                             <span class="font-mono font-extrabold text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md">${esc(d.equipmentTag)}</span>
                                             <span class="text-slate-500 font-semibold">${esc(d.equipmentType)}</span>
                                         </div>
                                         <div class="text-sm font-extrabold text-slate-900">${esc(d.customerSite || d.siteKey)}</div>
-                                        <div class="text-[11px] text-slate-500">Reported by <strong>${esc(d.reportedBy || 'Technician')}</strong> on ${esc(formatDate(d.reportedAt))}</div>
+                                        <div class="text-[11px] text-slate-500">Reported by <strong>${esc(d.reportedBy || 'Technician')}</strong> on ${esc(formatDateTime(d.reportedAt))}</div>
                                     </div>
 
                                     <div class="flex flex-wrap items-center gap-2">
@@ -379,11 +419,9 @@
                                             </a>
                                         ` : ''}
                                         ${admin ? `
-                                            <select onchange="updateDeficiencyStatus('${esc(d.id)}', this.value)" class="rounded-xl border border-slate-300 px-2.5 py-1.5 bg-white font-bold text-slate-800">
-                                                <option value="Open" ${st === 'Open' ? 'selected' : ''}>Open</option>
-                                                <option value="Quoted / In Progress" ${st === 'Quoted / In Progress' ? 'selected' : ''}>Quoted / In Progress</option>
-                                                <option value="Resolved" ${st === 'Resolved' ? 'selected' : ''}>Resolved</option>
-                                            </select>
+                                            <button onclick="openDefStatusModal('${esc(d.id)}')" class="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm">
+                                                <i class="fa-solid fa-sliders mr-1.5"></i>Change Status
+                                            </button>
                                         ` : ''}
                                     </div>
                                 </div>
@@ -406,17 +444,28 @@
                                     </div>
                                 ` : ''}
 
-                                ${d.officeNote ? `
-                                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-700">
-                                        <strong class="text-[10px] uppercase text-slate-500 mr-1.5">Office Note:</strong>${esc(d.officeNote)}
+                                ${noteLog.length > 0 ? `
+                                    <div class="space-y-1.5 pt-1">
+                                        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Office Status Notes (${noteLog.length})</div>
+                                        <div class="space-y-1.5">
+                                            ${noteLog.map(n => `
+                                                <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 space-y-0.5">
+                                                    <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                                                        <span class="font-extrabold text-slate-700">${esc(n.author || 'Office Admin')}</span>
+                                                        <span>${esc(formatDateTime(n.timestamp))}</span>
+                                                    </div>
+                                                    <div class="text-xs text-slate-800">${esc(n.text)}</div>
+                                                </div>
+                                            `).join('')}
+                                        </div>
                                     </div>
                                 ` : ''}
 
                                 ${admin ? `
-                                    <div class="flex items-center gap-2 pt-1">
-                                        <input id="def-note-${esc(d.id)}" type="text" value="${esc(d.officeNote || '')}" placeholder="Add quote #, follow-up WO, or resolution note..." class="flex-1 rounded-xl border border-slate-300 px-3 py-1.5 text-xs">
-                                        <button onclick="saveDeficiencyNote('${esc(d.id)}')" class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">Save Note</button>
-                                    </div>
+                                    <form onsubmit="event.preventDefault(); saveDeficiencyNote('${esc(d.id)}');" class="flex items-center gap-2 pt-1">
+                                        <input id="def-note-${esc(d.id)}" type="text" value="" placeholder="Add new status note (quote #, follow-up WO, resolution)..." class="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                                        <button type="submit" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shrink-0">Add Note</button>
+                                    </form>
                                 ` : ''}
                             </div>
                         `;
@@ -433,28 +482,114 @@
         viewFullPhoto(`${d.equipmentTag} — Deficiency Photo`, typeof src === 'string' ? src : src.dataUrl);
     }
 
-    async function updateDeficiencyStatus(defId, status) {
-        try {
-            await db.collection('deficiencies').doc(defId).update({
-                status,
-                updatedBy: window.currentUserProfile?.name || 'Office Admin',
-                updatedAt: new Date().toISOString()
+    function openDefStatusModal(defId) {
+        const d = deficiencies.find(x => x.id === defId);
+        if (!d) return;
+        selectedModalStatus = d.status || 'Open';
+
+        const renderBody = () => `
+            <div class="space-y-4 text-xs">
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-0.5">
+                    <div class="font-extrabold text-slate-900">${esc(d.customerSite || d.siteKey)} — <span class="font-mono">${esc(d.equipmentTag)}</span></div>
+                    <div class="text-slate-600">${esc(d.taskDescription)}</div>
+                </div>
+
+                <div class="space-y-2">
+                    <label class="block font-bold text-slate-700">Select New Status:</label>
+                    <div id="def-status-choices" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        ${DEF_STATUS_OPTIONS.map(opt => {
+                            const active = selectedModalStatus === opt;
+                            return `
+                                <button type="button" onclick="selectDefModalStatus('${esc(opt)}')" data-status-opt="${esc(opt)}"
+                                    class="px-3.5 py-2.5 rounded-xl border text-left font-extrabold transition flex items-center justify-between ${active ? 'border-slate-900 bg-slate-900 text-white shadow-sm' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}">
+                                    <span>${esc(opt)}</span>
+                                    <i class="fa-solid ${active ? 'fa-circle-check text-emerald-400' : 'fa-regular fa-circle text-slate-300'}"></i>
+                                </button>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Optional Status Note</label>
+                    <textarea id="def-modal-note" rows="2" placeholder="Optional note to log with this status change..." class="w-full rounded-xl border border-slate-300 p-2.5"></textarea>
+                </div>
+            </div>
+        `;
+
+        const footer = `
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+            <button type="button" onclick="saveDefStatusFromModal('${esc(defId)}')" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold shadow-sm">Save Status</button>
+        `;
+
+        openModal(`Change Status — ${d.equipmentTag}`, renderBody(), footer, 'max-w-lg');
+    }
+
+    function selectDefModalStatus(status) {
+        selectedModalStatus = status;
+        document.querySelectorAll('#def-status-choices button[data-status-opt]').forEach(btn => {
+            const opt = btn.getAttribute('data-status-opt');
+            const active = opt === status;
+            btn.className = `px-3.5 py-2.5 rounded-xl border text-left font-extrabold transition flex items-center justify-between ${active ? 'border-slate-900 bg-slate-900 text-white shadow-sm' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`;
+            const icon = btn.querySelector('i');
+            if (icon) icon.className = `fa-solid ${active ? 'fa-circle-check text-emerald-400' : 'fa-regular fa-circle text-slate-300'}`;
+        });
+    }
+
+    async function saveDefStatusFromModal(defId) {
+        const d = deficiencies.find(x => x.id === defId);
+        if (!d) return;
+
+        const now = new Date().toISOString();
+        const author = window.currentUserProfile?.name || 'Office Admin';
+        const noteText = (document.getElementById('def-modal-note')?.value || '').trim();
+        const existingLog = getDeficiencyNotesList(d);
+
+        const updatePayload = {
+            status: selectedModalStatus,
+            updatedBy: author,
+            updatedAt: now
+        };
+
+        if (noteText) {
+            existingLog.push({
+                text: `[${selectedModalStatus}] ${noteText}`,
+                author,
+                timestamp: now
             });
-            showToast(`Deficiency marked ${status}.`, 'success');
+            updatePayload.officeNotes = existingLog;
+            updatePayload.officeNote = firebase.firestore.FieldValue.delete();
+        }
+
+        try {
+            await db.collection('deficiencies').doc(defId).update(updatePayload);
+            closeModal();
+            showToast(`Deficiency marked ${selectedModalStatus}.`, 'success');
         } catch (err) {
-            showToast(err.message || 'Failed to update deficiency.', 'error');
+            showToast(err.message || 'Failed to update status.', 'error');
         }
     }
 
     async function saveDeficiencyNote(defId) {
-        const val = (document.getElementById(`def-note-${defId}`)?.value || '').trim();
+        const inputEl = document.getElementById(`def-note-${defId}`);
+        const text = (inputEl?.value || '').trim();
+        if (!text) return showToast('Enter a note before saving.', 'warning');
+
+        const d = deficiencies.find(x => x.id === defId);
+        const now = new Date().toISOString();
+        const author = window.currentUserProfile?.name || 'Office Admin';
+        const updatedLog = getDeficiencyNotesList(d);
+        updatedLog.push({ text, author, timestamp: now });
+
         try {
             await db.collection('deficiencies').doc(defId).update({
-                officeNote: val,
-                updatedBy: window.currentUserProfile?.name || 'Office Admin',
-                updatedAt: new Date().toISOString()
+                officeNotes: updatedLog,
+                officeNote: firebase.firestore.FieldValue.delete(),
+                updatedBy: author,
+                updatedAt: now
             });
-            showToast('Office note saved.', 'success');
+            if (inputEl) inputEl.value = '';
+            showToast('Status note added.', 'success');
         } catch (err) {
             showToast(err.message || 'Failed to save note.', 'error');
         }
@@ -1021,7 +1156,9 @@
             Manufacturer: newV.Manufacturer || '',
             Model: newV.Model || '',
             Serial: newV.Serial || '',
+            Equipment_Location: newV.Location || '',
             Location: newV.Location || '',
+            Area_Served: newV.Area_Served || '',
             Filter_1_Size_Type: newV.Filter_Size || '',
             Filter_1_Qty: newV.Filter_Qty || '',
             Belt_1_Size: newV.Belt_Size || '',

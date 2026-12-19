@@ -344,7 +344,7 @@ function subscribeSidebarBadges() {
 
         const failActiveCount = visibleDefs.filter(d => {
             const st = d.status || 'Open';
-            return st === 'Open' || st === 'Quoted / In Progress';
+            return st === 'Open' || st === 'Open / In Progress' || st === 'Quoted / In Progress';
         }).length;
         setSidebarBadge('nav-badge-fail', failActiveCount);
     };

@@ -1,7 +1,7 @@
 /* =====================================================================
    1. FIREBASE CONFIGURATION (PASTE YOUR KEYS HERE)
    ===================================================================== */
-const FIREBASE_CONFIG = {
+const FIREBASECONFIG = {
     apiKey: "AIzaSyDDZFIH-4EkZ3vXvRvKkQPEOwzk1_MuxZ0",
   authDomain: "neas-pm-report-manager.firebaseapp.com",
   projectId: "neas-pm-report-manager",

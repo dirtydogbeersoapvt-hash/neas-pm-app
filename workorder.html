@@ -528,7 +528,11 @@
                     <button onclick="printPullList()" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 font-bold text-slate-700">
                         <i class="fa-solid fa-boxes-stacked mr-1.5"></i>Print Pull List
                     </button>
-                    <button onclick="printCustomerPdf()" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm">
+                    ${admin ? `
+                        <button onclick="printCustomerPdf()" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm">
+                            <i class="fa-solid fa-file-pdf mr-1.5"></i>Customer PDF Report
+                        </button>
+                    ` : ''}
                         <i class="fa-solid fa-file-pdf mr-1.5"></i>Customer PDF Report
                     </button>
                 </div>
@@ -1052,6 +1056,7 @@
     }
 
     function printCustomerPdf() {
+        if (!isAdmin()) return;
         const printEl = document.getElementById('print-container');
         if (!printEl) return;
 

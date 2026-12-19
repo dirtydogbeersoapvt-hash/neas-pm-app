@@ -186,11 +186,11 @@
                             <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center"><i class="fa-solid fa-fan"></i></div>
                             <div>
                                 <h3 class="text-sm font-extrabold text-slate-900">2. Equipment CSV</h3>
-                                <p class="text-[11px] text-slate-500">Units, filters, belts &amp; serial numbers</p>
+                                <p class="text-[11px] text-slate-500">Units, filters, belts &amp; materials</p>
                             </div>
                         </div>
                         <p class="text-slate-600 leading-relaxed">
-                            Required columns: <code class="bg-slate-100 px-1 rounded">Site_Key</code> (or <code class="bg-slate-100 px-1 rounded">Customer_Code</code> + <code class="bg-slate-100 px-1 rounded">Site_Code</code>), <code class="bg-slate-100 px-1 rounded">Equipment_ID</code>, <code class="bg-slate-100 px-1 rounded">Equipment_Type</code>. Optional: Manufacturer, Model, Serial, Filter/Belt specs.
+                            Required columns: <code class="bg-slate-100 px-1 rounded">Site_Key</code> (or <code class="bg-slate-100 px-1 rounded">Customer_Code</code> + <code class="bg-slate-100 px-1 rounded">Site_Code</code>), <code class="bg-slate-100 px-1 rounded">Equipment_ID</code>, <code class="bg-slate-100 px-1 rounded">Equipment_Type</code>. Imports Filter 1 &amp; 2, Belt 1 &amp; 2, Refrigerant, Fuel, and Additional Materials.
                         </p>
                     </div>
                     <div class="space-y-2">
@@ -375,6 +375,18 @@
                     const eqType = pickField(r, ['Equipment_Type', 'Unit_Type', 'Type']);
                     if (!siteKey || !eqId) return;
 
+                    const filter1Qty = pickField(r, ['Filter_1_Qty', 'Filter_Qty', 'Filter_Quantity']);
+                    const filter1Size = pickField(r, ['Filter_1_Size_Type', 'Filter_Size', 'Filters']);
+                    const filter2Qty = pickField(r, ['Filter_2_Qty']);
+                    const filter2Size = pickField(r, ['Filter_2_Size_Type']);
+                    const belt1Qty = pickField(r, ['Belt_1_Qty', 'Belt_Qty', 'Belt_Quantity']);
+                    const belt1Size = pickField(r, ['Belt_1_Size', 'Belt_Size', 'Belts']);
+                    const belt2Qty = pickField(r, ['Belt_2_Qty']);
+                    const belt2Size = pickField(r, ['Belt_2_Size']);
+                    const refrigerantType = pickField(r, ['Refrigerant_Type', 'Refrigerant']);
+                    const fuelSource = pickField(r, ['Fuel_Source', 'Fuel']);
+                    const addlMaterials = pickField(r, ['Additional_Materials_Required', 'Additional_Materials', 'Other_Materials', 'Materials']);
+
                     const docId = safeDocId(`${siteKey}__${eqId}`);
                     records.push({
                         docId,
@@ -386,10 +398,21 @@
                             Model: pickField(r, ['Model', 'Model_Number']),
                             Serial: pickField(r, ['Serial', 'Serial_Number']),
                             Location: pickField(r, ['Location', 'Area_Served']),
-                            Filter_Size: pickField(r, ['Filter_Size', 'Filters']),
-                            Filter_Qty: pickField(r, ['Filter_Qty', 'Filter_Quantity']),
-                            Belt_Size: pickField(r, ['Belt_Size', 'Belts']),
-                            Belt_Qty: pickField(r, ['Belt_Qty', 'Belt_Quantity']),
+                            Filter_1_Qty: filter1Qty,
+                            Filter_1_Size_Type: filter1Size,
+                            Filter_2_Qty: filter2Qty,
+                            Filter_2_Size_Type: filter2Size,
+                            Belt_1_Qty: belt1Qty,
+                            Belt_1_Size: belt1Size,
+                            Belt_2_Qty: belt2Qty,
+                            Belt_2_Size: belt2Size,
+                            Refrigerant_Type: refrigerantType,
+                            Fuel_Source: fuelSource,
+                            Additional_Materials_Required: addlMaterials,
+                            Filter_Size: filter1Size,
+                            Filter_Qty: filter1Qty,
+                            Belt_Size: belt1Size,
+                            Belt_Qty: belt1Qty,
                             Equipment_Status: pickField(r, ['Equipment_Status', 'Status']) || 'Active',
                             updatedAt: new Date().toISOString()
                         }
@@ -440,7 +463,7 @@
     function downloadTemplate(type) {
         const templates = {
             sites: 'Customer_Code,Site_Code,Site_Key,Customer_Name,Site_Name,Site_Address,Primary_Contact_Name,Primary_Contact_Phone,Primary_Contact_Email,Contract_Status\n1001,01,1001-01,Champlain Medical,Main Clinic,123 Pearl St Burlington VT,Jane Doe,802-555-0100,jane@example.com,Active\n',
-            equipment: 'Site_Key,Equipment_ID,Equipment_Type,Manufacturer,Model,Serial,Location,Filter_Size,Filter_Qty,Belt_Size,Belt_Qty,Equipment_Status\n1001-01,RTU-1,Rooftop Unit,Carrier,48TCED06,1234G56789,Main Roof,20x25x2,4,A48,1,Active\n',
+            equipment: 'Site_Key,Equipment_ID,Equipment_Type,Manufacturer,Model,Serial,Location,Filter_1_Qty,Filter_1_Size_Type,Filter_2_Qty,Filter_2_Size_Type,Belt_1_Qty,Belt_1_Size,Belt_2_Qty,Belt_2_Size,Refrigerant_Type,Fuel_Source,Additional_Materials_Required,Equipment_Status\n1001-01,RTU-1,Rooftop Unit,Carrier,48TCED06,1234G56789,Main Roof,4,20x25x2 MERV 8,,,1,A48,,,R-410A,Natural Gas,Pan tablets,Active\n',
             tasks: 'Equipment_Type,Visit_Type,Task_Order,Task_Group_Mode,Task_Description,Reading_Label,Reading_Unit,Requires_Photo_On_Fail\nRooftop Unit,Cooling,1,Combined_Checkbox,Inspect condenser coils and clean debris,,,No\nRooftop Unit,Cooling,2,Individual_Reading,Record supply and return air temperature delta,Delta T,°F,Yes\n'
         };
         const blob = new Blob([templates[type]], { type: 'text/csv;charset=utf-8;' });

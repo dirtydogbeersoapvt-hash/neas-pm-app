@@ -80,24 +80,25 @@
         }
     });
 
-    function getTaskCardType(item) {
+function getTaskCardType(item) {
         if (!item) return 'standard';
         const mode = item.Task_Group_Mode || 'Combined_Checkbox';
         const desc = String(item.Task_Description || '');
+        const matchText = `${desc} ${item.Reading_Label || ''}`;
         const subTasks = Array.isArray(item.subTasks) ? item.subTasks : [];
 
-        if (/customer\s+review/i.test(desc) || (subTasks.length === 1 && /customer\s+review/i.test(subTasks[0]))) {
+        if (/customer\s+review/i.test(matchText) || (subTasks.length === 1 && /customer\s+review/i.test(subTasks[0]))) {
             return 'customerReview';
         }
         if (mode === 'Combined_Checkbox' && subTasks.length > 0) {
             return 'combined';
         }
-        if (mode === 'Combustion_Analysis' || /combustion/i.test(desc)) return 'combustion';
-        if (/\b(voltage|volts?)\b/i.test(desc)) return 'voltage';
-        if (/\b(amperage|amp\s*draw|amps?)\b/i.test(desc)) return 'amperage';
-        if (/\b(fuel\s*type|fuel\s*source)\b/i.test(desc)) return 'fuel';
-        if (/\b(control\s*types?|controls?)\b/i.test(desc)) return 'controls';
-        if (/\b(temperature\s*diff(erence)?|temp\s*diff(erence)?|delta\s*t|temp(erature)?\s*rise|superheat|subcool)\b/i.test(desc)) return 'tempDiff';
+        if (mode === 'Combustion_Analysis' || /combustion/i.test(matchText)) return 'combustion';
+        if (/\b(voltage|volts?)\b/i.test(matchText)) return 'voltage';
+        if (/\b(amperage|amp\s*draw|amps?)\b/i.test(matchText)) return 'amperage';
+        if (/\b(fuel\s*type|type\s+of\s+fuel|fuel\s*source)\b/i.test(matchText)) return 'fuel';
+        if (/\b(control\s*types?|type\s+of\s+control|controls?)\b/i.test(matchText)) return 'controls';
+        if (/\b(temperature\s*diff(erence)?|temp\s*diff(erence)?|delta\s*t|temp(erature)?\s*rise|superheat|subcool)\b/i.test(matchText)) return 'tempDiff';
         return 'standard';
     }
 

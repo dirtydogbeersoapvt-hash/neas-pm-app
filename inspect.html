@@ -223,6 +223,21 @@ function getTaskCardType(item) {
         const eqLoc = eq.Equipment_Location || eq.Location || '';
         const areaServed = eq.Area_Served || '';
         const woUnits = getSortedWoUnits();
+
+        const headerH1 = document.querySelector('#app-shell header h1');
+        if (headerH1) {
+            headerH1.innerHTML = `<span class="font-mono px-2 py-0.5 rounded-lg bg-slate-900 text-white mr-1.5">${esc(localUnit.equipmentTag)}</span><span>${esc(localUnit.equipmentType || 'Unit Inspection')}</span>`;
+        }
+        const headerSub = document.querySelector('#app-shell header p');
+        if (headerSub) {
+            const subParts = [
+                `WO #${currentWo.woNumber}`,
+                currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey,
+                eqLoc ? `Loc: ${eqLoc}` : ''
+            ].filter(Boolean);
+            headerSub.textContent = subParts.join(' • ');
+        }
+        document.title = `${localUnit.equipmentTag} — WO #${currentWo.woNumber}`;
         const filtersText = [
             formatPair(eq.Filter_1_Size_Type || eq.Filter_Size, eq.Filter_1_Qty || eq.Filter_Qty),
             formatPair(eq.Filter_2_Size_Type, eq.Filter_2_Qty)

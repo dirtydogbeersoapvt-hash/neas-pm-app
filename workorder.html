@@ -67,6 +67,41 @@
             }, (err) => console.error(err));
     }
 
+    function readFileAsDataUrl(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => resolve(e.target.result);
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+        });
+    }
+
+    function compressImageToDataUrl(file, maxDim = 1600, quality = 0.80) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    let w = img.width;
+                    let h = img.height;
+                    if (w > maxDim || h > maxDim) {
+                        if (w > h) { h = Math.round(h * (maxDim / w)); w = maxDim; }
+                        else { w = Math.round(w * (maxDim / h)); h = maxDim; }
+                    }
+                    const canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
+                    canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+                    resolve(canvas.toDataURL('image/jpeg', quality));
+                };
+                img.onerror = reject;
+                img.src = e.target.result;
+            };
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+        });
+    }
+
     function dataUrlToBlob(dataUrl) {
         const parts = String(dataUrl || '').split(',');
         const mime = (parts[0].match(/:(.*?);/) || [])[1] || 'application/octet-stream';
@@ -74,6 +109,73 @@
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         return new Blob([bytes], { type: mime });
+    }
+
+    async function handleSiteMapUpload(event) {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file || !currentWo?.siteKey) return;
+
+        const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+        const isImage = file.type.startsWith('image/');
+
+        if (!isPdf && !isImage) {
+            return showToast('Please upload an image or PDF file.', 'error');
+        }
+
+        try {
+            showToast(`Uploading ${file.name}...`, 'info');
+            let dataUrl = '';
+            let fileType = isPdf ? 'application/pdf' : 'image/jpeg';
+
+            if (isPdf) {
+                dataUrl = await readFileAsDataUrl(file);
+                if (dataUrl.length > 950000) {
+                    return showToast('PDF is too large for Firestore (max ~700 KB). Compress the PDF or upload it as an image.', 'error');
+                }
+            } else {
+                dataUrl = await compressImageToDataUrl(file, 1600, 0.80);
+                if (dataUrl.length > 950000) {
+                    dataUrl = await compressImageToDataUrl(file, 1200, 0.68);
+                }
+                if (dataUrl.length > 950000) {
+                    return showToast('Image is still too large after compression. Please use a smaller file.', 'error');
+                }
+            }
+
+            if (isAdmin()) {
+                await db.collection('siteMaps').add({
+                    siteKey: currentWo.siteKey,
+                    name: file.name,
+                    fileType,
+                    dataUrl,
+                    uploadedBy: window.currentUserProfile?.name || 'Office Admin',
+                    uploadedAt: new Date().toISOString()
+                });
+                showToast(`Site map "${file.name}" uploaded.`, 'success');
+            } else {
+                await db.collection('changeQueue').add({
+                    requestType: 'siteMap',
+                    status: 'Pending',
+                    woId: currentWo.id,
+                    woNumber: currentWo.woNumber,
+                    siteKey: currentWo.siteKey,
+                    customerSite: currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey,
+                    equipmentTag: 'Site Map',
+                    equipmentType: isPdf ? 'PDF Map' : 'Image Map',
+                    mapName: file.name,
+                    fileType,
+                    dataUrl,
+                    submittedBy: window.currentUserProfile?.name || 'Technician',
+                    submittedById: window.currentUserProfile?.id || '',
+                    submittedAt: new Date().toISOString()
+                });
+                showToast(`Site map "${file.name}" sent to Office Change Queue for approval.`, 'success');
+            }
+        } catch (err) {
+            console.error(err);
+            showToast(err.message || 'Failed to upload site map.', 'error');
+        }
     }
 
     function openSiteMap(mapId) {
@@ -457,9 +559,15 @@
                     </div>
                 </div>
 
-                <div class="pt-3 border-t border-slate-100 space-y-2 text-xs">
-                    <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                        <i class="fa-solid fa-map mr-1 text-blue-600"></i>Site Maps (${currentSiteMaps.length})
+                <div class="pt-3 border-t border-slate-100 space-y-2.5 text-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            <i class="fa-solid fa-map mr-1 text-blue-600"></i>Site Maps (${currentSiteMaps.length})
+                        </span>
+                        <label class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer transition">
+                            <i class="fa-solid fa-upload mr-1.5"></i>Upload Site Map
+                            <input type="file" accept="image/*,application/pdf" class="hidden" onchange="handleSiteMapUpload(event)">
+                        </label>
                     </div>
                     ${currentSiteMaps.length === 0 ? `
                         <p class="text-[11px] text-slate-400">No site maps uploaded for this location.</p>

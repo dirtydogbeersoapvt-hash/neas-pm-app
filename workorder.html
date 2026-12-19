@@ -30,7 +30,8 @@
     let currentWo = null;
     let currentSite = null;
     let siteEquipment = [];
-    let equipmentLoaded = false;
+    let loadedSiteEqKey = null;
+    let checkedEqIds = new Set();
     let users = [];
     let allWorkOrders = [];
 
@@ -42,6 +43,31 @@
             bootWorkOrderPage();
         }
     });
+
+    async function loadWorkOrderEquipment(wo) {
+        if (!wo) return;
+
+        if (loadedSiteEqKey !== wo.siteKey) {
+            loadedSiteEqKey = wo.siteKey;
+            checkedEqIds = new Set();
+            const eqSnap = await db.collection('equipment').where('siteKey', '==', wo.siteKey).get();
+            siteEquipment = eqSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        }
+
+        const missingIds = (wo.unitInspections || [])
+            .map(u => u.eqId)
+            .filter(id => id && !siteEquipment.some(e => e.id === id) && !checkedEqIds.has(id));
+
+        if (missingIds.length > 0) {
+            missingIds.forEach(id => checkedEqIds.add(id));
+            const docs = await Promise.all(
+                missingIds.map(id => db.collection('equipment').doc(id).get().catch(() => null))
+            );
+            docs.forEach(d => {
+                if (d && d.exists) siteEquipment.push({ id: d.id, ...d.data() });
+            });
+        }
+    }
 
     function bootWorkOrderPage() {
         db.collection('users').onSnapshot((snap) => {
@@ -74,12 +100,7 @@
                 }
             }
 
-            if (!equipmentLoaded) {
-                const eqSnap = await db.collection('equipment').where('siteKey', '==', currentWo.siteKey).get();
-                siteEquipment = eqSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-                equipmentLoaded = true;
-            }
-
+            await loadWorkOrderEquipment(currentWo);
             renderWorkOrderPage();
         }, (err) => {
             console.error(err);
@@ -141,11 +162,30 @@
     }
 
     /* =====================================================================
-       MATERIALS PULL LIST AGGREGATOR (FILTERS & BELTS)
+       MATERIALS PULL LIST AGGREGATOR (FILTERS, BELTS & ADDITIONAL MATERIALS)
        ===================================================================== */
+    function getEqField(eq, keys) {
+        if (!eq) return '';
+        for (const k of keys) {
+            if (eq[k] !== undefined && eq[k] !== null && String(eq[k]).trim() !== '') {
+                return String(eq[k]).trim();
+            }
+        }
+        return '';
+    }
+
+    function findEquipmentForUnit(u) {
+        if (!u) return null;
+        return siteEquipment.find(e =>
+            e.id === u.eqId ||
+            (e.Equipment_ID && u.equipmentTag && String(e.Equipment_ID).trim().toLowerCase() === String(u.equipmentTag).trim().toLowerCase())
+        ) || null;
+    }
+
     function buildMaterialsPullList() {
         const filterMap = new Map();
         const beltMap = new Map();
+        const additionalMap = new Map();
         const units = currentWo?.unitInspections || [];
 
         const addMaterial = (map, rawSize, rawQty, unitTag) => {
@@ -163,16 +203,49 @@
             entry.units.push(`${unitTag} (${qty})`);
         };
 
+        const addAdditional = (map, rawVal, unitTag) => {
+            const text = String(rawVal || '').trim();
+            if (!text || text.toLowerCase() === 'none' || text.toLowerCase() === 'n/a') return;
+            const items = text.split(/[;,]+/).map(s => s.trim()).filter(Boolean);
+            items.forEach(item => {
+                const lower = item.toLowerCase();
+                if (lower === 'none' || lower === 'n/a') return;
+                const normKey = lower.replace(/\s+/g, ' ');
+                if (!map.has(normKey)) {
+                    map.set(normKey, { item, totalQty: 0, units: [] });
+                }
+                const entry = map.get(normKey);
+                entry.totalQty += 1;
+                entry.units.push(unitTag);
+            });
+        };
+
         units.forEach(u => {
-            const eq = siteEquipment.find(e => e.id === u.eqId || e.Equipment_ID === u.equipmentTag);
+            const eq = findEquipmentForUnit(u);
             if (!eq) return;
-            addMaterial(filterMap, eq.Filter_Size, eq.Filter_Qty, u.equipmentTag);
-            addMaterial(beltMap, eq.Belt_Size, eq.Belt_Qty, u.equipmentTag);
+            addMaterial(
+                filterMap,
+                getEqField(eq, ['Filter_Size', 'Filters']),
+                getEqField(eq, ['Filter_Qty', 'Filter_Quantity']),
+                u.equipmentTag
+            );
+            addMaterial(
+                beltMap,
+                getEqField(eq, ['Belt_Size', 'Belts']),
+                getEqField(eq, ['Belt_Qty', 'Belt_Quantity']),
+                u.equipmentTag
+            );
+            addAdditional(
+                additionalMap,
+                getEqField(eq, ['Additional_Materials', 'Other_Materials', 'Materials', 'Consumables', 'Parts']),
+                u.equipmentTag
+            );
         });
 
         return {
             filters: Array.from(filterMap.values()).sort((a, b) => a.size.localeCompare(b.size, undefined, { numeric: true })),
-            belts: Array.from(beltMap.values()).sort((a, b) => a.size.localeCompare(b.size, undefined, { numeric: true }))
+            belts: Array.from(beltMap.values()).sort((a, b) => a.size.localeCompare(b.size, undefined, { numeric: true })),
+            additional: Array.from(additionalMap.values()).sort((a, b) => a.item.localeCompare(b.item, undefined, { numeric: true }))
         };
     }
 
@@ -205,6 +278,7 @@
             .join(', ') || 'Unassigned';
 
         const pullList = buildMaterialsPullList();
+        const hasAnyMaterials = pullList.filters.length > 0 || pullList.belts.length > 0 || pullList.additional.length > 0;
         const firstIncomplete = sortedUnits.find(u => !u.completed) || sortedUnits[0];
 
         main.innerHTML = `
@@ -301,19 +375,17 @@
             </div>
 
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                        <h3 class="text-sm font-extrabold text-slate-900"><i class="fa-solid fa-boxes-stacked text-red-600 mr-1.5"></i>Materials Pull List</h3>
-                        <p class="text-[11px] text-slate-500">Total filters and belts required across all ${units.length} unit(s) on this Work Order.</p>
-                    </div>
+                <div>
+                    <h3 class="text-sm font-extrabold text-slate-900"><i class="fa-solid fa-boxes-stacked text-red-600 mr-1.5"></i>Materials Pull List</h3>
+                    <p class="text-[11px] text-slate-500">Summary of filters, belts, and additional materials across all ${units.length} unit(s) on this Work Order.</p>
                 </div>
 
-                ${pullList.filters.length === 0 && pullList.belts.length === 0 ? `
+                ${!hasAnyMaterials ? `
                     <div class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-500 text-center">
-                        No filter or belt sizes are recorded on the equipment units in this Work Order.
+                        No filters, belts, or additional materials are recorded on the equipment units in this Work Order.
                     </div>
                 ` : `
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
                         <div class="rounded-xl border border-slate-200 overflow-hidden">
                             <div class="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 font-extrabold text-slate-800 flex items-center justify-between">
                                 <span><i class="fa-solid fa-filter text-blue-600 mr-1.5"></i>Air Filters</span>
@@ -323,17 +395,17 @@
                                 <table class="w-full text-left">
                                     <thead class="bg-slate-50/50 border-b border-slate-100 text-[10px] uppercase text-slate-400">
                                         <tr>
-                                            <th class="px-3.5 py-2">Filter Size</th>
-                                            <th class="px-3.5 py-2 text-center">Total Qty</th>
-                                            <th class="px-3.5 py-2">Units</th>
+                                            <th class="px-3 py-2">Filter Size</th>
+                                            <th class="px-3 py-2 text-center">Qty</th>
+                                            <th class="px-3 py-2">Units</th>
                                         </tr>
                                     </thead>
                                     <tbody class="divide-y divide-slate-100">
                                         ${pullList.filters.map(f => `
                                             <tr>
-                                                <td class="px-3.5 py-2 font-mono font-bold text-slate-900">${esc(f.size)}</td>
-                                                <td class="px-3.5 py-2 text-center"><span class="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 font-extrabold">${f.totalQty}</span></td>
-                                                <td class="px-3.5 py-2 text-[11px] text-slate-500">${esc(f.units.join(', '))}</td>
+                                                <td class="px-3 py-2 font-mono font-bold text-slate-900">${esc(f.size)}</td>
+                                                <td class="px-3 py-2 text-center"><span class="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 font-extrabold">${f.totalQty}</span></td>
+                                                <td class="px-3 py-2 text-[11px] text-slate-500">${esc(f.units.join(', '))}</td>
                                             </tr>
                                         `).join('')}
                                     </tbody>
@@ -350,17 +422,44 @@
                                 <table class="w-full text-left">
                                     <thead class="bg-slate-50/50 border-b border-slate-100 text-[10px] uppercase text-slate-400">
                                         <tr>
-                                            <th class="px-3.5 py-2">Belt Size</th>
-                                            <th class="px-3.5 py-2 text-center">Total Qty</th>
-                                            <th class="px-3.5 py-2">Units</th>
+                                            <th class="px-3 py-2">Belt Size</th>
+                                            <th class="px-3 py-2 text-center">Qty</th>
+                                            <th class="px-3 py-2">Units</th>
                                         </tr>
                                     </thead>
                                     <tbody class="divide-y divide-slate-100">
                                         ${pullList.belts.map(b => `
                                             <tr>
-                                                <td class="px-3.5 py-2 font-mono font-bold text-slate-900">${esc(b.size)}</td>
-                                                <td class="px-3.5 py-2 text-center"><span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 font-extrabold">${b.totalQty}</span></td>
-                                                <td class="px-3.5 py-2 text-[11px] text-slate-500">${esc(b.units.join(', '))}</td>
+                                                <td class="px-3 py-2 font-mono font-bold text-slate-900">${esc(b.size)}</td>
+                                                <td class="px-3 py-2 text-center"><span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 font-extrabold">${b.totalQty}</span></td>
+                                                <td class="px-3 py-2 text-[11px] text-slate-500">${esc(b.units.join(', '))}</td>
+                                            </tr>
+                                        `).join('')}
+                                    </tbody>
+                                </table>
+                            `}
+                        </div>
+
+                        <div class="rounded-xl border border-slate-200 overflow-hidden">
+                            <div class="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 font-extrabold text-slate-800 flex items-center justify-between">
+                                <span><i class="fa-solid fa-toolbox text-emerald-600 mr-1.5"></i>Additional Materials</span>
+                                <span class="text-[11px] text-slate-500">${pullList.additional.length} item${pullList.additional.length === 1 ? '' : 's'}</span>
+                            </div>
+                            ${pullList.additional.length === 0 ? `<div class="p-4 text-slate-400 text-center">No additional materials listed</div>` : `
+                                <table class="w-full text-left">
+                                    <thead class="bg-slate-50/50 border-b border-slate-100 text-[10px] uppercase text-slate-400">
+                                        <tr>
+                                            <th class="px-3 py-2">Material</th>
+                                            <th class="px-3 py-2 text-center">Units</th>
+                                            <th class="px-3 py-2">Tags</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody class="divide-y divide-slate-100">
+                                        ${pullList.additional.map(m => `
+                                            <tr>
+                                                <td class="px-3 py-2 font-bold text-slate-900">${esc(m.item)}</td>
+                                                <td class="px-3 py-2 text-center"><span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-extrabold">${m.totalQty}</span></td>
+                                                <td class="px-3 py-2 text-[11px] text-slate-500">${esc(m.units.join(', '))}</td>
                                             </tr>
                                         `).join('')}
                                     </tbody>
@@ -384,7 +483,7 @@
                 ` : `
                     <div class="divide-y divide-slate-100">
                         ${sortedUnits.map(u => {
-                            const eq = siteEquipment.find(e => e.id === u.eqId || e.Equipment_ID === u.equipmentTag);
+                            const eq = findEquipmentForUnit(u);
                             const tasksList = u.checklist || [];
                             const answered = tasksList.filter(c => c.status).length;
                             const fails = tasksList.filter(c => c.status === 'Fail').length;
@@ -585,6 +684,20 @@
                             </table>
                         `}
                     </div>
+
+                    <div>
+                        <h3 class="text-sm font-extrabold mb-2">Additional Materials</h3>
+                        ${pull.additional.length === 0 ? '<p class="text-slate-500">None listed.</p>' : `
+                            <table class="w-full border border-slate-300 text-left">
+                                <thead class="bg-slate-100">
+                                    <tr><th class="p-2 border border-slate-300">Material</th><th class="p-2 border border-slate-300 text-center">Units</th><th class="p-2 border border-slate-300">Tags</th></tr>
+                                </thead>
+                                <tbody>
+                                    ${pull.additional.map(m => `<tr><td class="p-2 border border-slate-300 font-bold">${esc(m.item)}</td><td class="p-2 border border-slate-300 text-center font-bold">${m.totalQty}</td><td class="p-2 border border-slate-300">${esc(m.units.join(', '))}</td></tr>`).join('')}
+                                </tbody>
+                            </table>
+                        `}
+                    </div>
                 </div>
             </div>
         `;
@@ -671,7 +784,7 @@
                 </div>
 
                 ${units.map(u => {
-                    const eq = siteEquipment.find(e => e.id === u.eqId || e.Equipment_ID === u.equipmentTag) || {};
+                    const eq = findEquipmentForUnit(u) || {};
                     const hr = u.hvacReadings || {};
                     const hasVoltage = hr.l1l2 || hr.l2l3 || hr.l1l3;
                     const hasAmps = hr.blowerAmps || hr.comp1Amps || hr.condFanAmps || hr.inducerAmps;

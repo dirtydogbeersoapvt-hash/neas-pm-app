@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sites &amp; Contracts — New England Air Systems</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background-color: #f1f5f9; color: #0f172a; }
+    </style>
+
+    <!-- Firebase Compat SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+    <script src="shared.js"></script>
+</head>
+<body class="antialiased">
+<script>
+    let sites = [];
+    let equipment = [];
+    let tasks = [];
+
+    let selectedSiteKey = null;
+    let siteSearch = '';
+    let siteStatusFilter = 'Active';
+    let eqSearch = '';
+    let eqStatusFilter = 'Active';
+    let pendingDataPlatePhoto = '';
+
+    initPage({
+        activePage: 'sites',
+        title: 'Sites & Contracts',
+        subtitle: 'Manage commercial accounts, site contacts, and equipment rosters.',
+        adminOnly: true,
+        onReady: () => {
+            subscribeToSiteData();
+        }
+    });
+
+    function safeDocId(str) {
+        return String(str || '').trim().replace(/[\/\\.#$\[\]\s]+/g, '_').slice(0, 120) || uid('doc');
+    }
+
+    function getSiteKey(site) {
+        return site?.siteKey || site?.id || '';
+    }
+
+    function subscribeToSiteData() {
+        db.collection('sites').onSnapshot((snap) => {
+            sites = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                .sort((a, b) =>
+                    String(a.Customer_Name || '').localeCompare(String(b.Customer_Name || '')) ||
+                    String(a.Site_Name || '').localeCompare(String(b.Site_Name || ''))
+                );
+
+            if (sites.length > 0 && (!selectedSiteKey || !sites.some(s => getSiteKey(s) === selectedSiteKey))) {
+                selectedSiteKey = getSiteKey(sites[0]);
+            } else if (sites.length === 0) {
+                selectedSiteKey = null;
+            }
+            renderSitesPage();
+        }, (err) => {
+            console.error(err);
+            showToast('Failed to load sites from Firebase.', 'error');
+        });
+
+        db.collection('equipment').onSnapshot((snap) => {
+            equipment = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                .sort((a, b) => String(a.Equipment_ID || '').localeCompare(String(b.Equipment_ID || ''), undefined, { numeric: true }));
+            renderSitesPage();
+        }, (err) => console.error(err));
+
+        db.collection('tasks').onSnapshot((snap) => {
+            tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        }, (err) => console.error(err));
+    }
+
+    function getKnownEquipmentTypes() {
+        const set = new Set();
+        tasks.forEach(t => { if (t.Equipment_Type) set.add(t.Equipment_Type.trim()); });
+        equipment.forEach(e => { if (e.Equipment_Type) set.add(e.Equipment_Type.trim()); });
+        return Array.from(set).sort((a, b) => a.localeCompare(b));
+    }
+
+    function selectSite(siteKey) {
+        selectedSiteKey = siteKey;
+        eqSearch = '';
+        renderSitesPage();
+    }
+
+    function renderSitesPage() {
+        const main = document.getElementById('main-content');
+        if (!main) return;
+
+        const filteredSites = sites.filter(s => {
+            const st = (s.Contract_Status || 'Active');
+            if (siteStatusFilter !== 'All' && st !== siteStatusFilter) return false;
+            return matchesSearchQuery([
+                s.Customer_Name, s.Site_Name, s.Customer_Code, s.Site_Code,
+                s.siteKey, s.Site_Address, s.Contact_Name
+            ], siteSearch);
+        });
+
+        const selectedSite = sites.find(s => getSiteKey(s) === selectedSiteKey) || null;
+        const siteUnits = selectedSite
+            ? equipment.filter(e => e.siteKey === getSiteKey(selectedSite))
+            : [];
+
+        const filteredUnits = siteUnits.filter(e => {
+            const st = e.Equipment_Status || 'Active';
+            if (eqStatusFilter !== 'All' && st !== eqStatusFilter) return false;
+            return matchesSearchQuery([
+                e.Equipment_ID, e.Equipment_Type, e.Manufacturer, e.Model,
+                e.Serial, e.Location, e.Filter_Size, e.Belt_Size
+            ], eqSearch);
+        });
+
+        main.innerHTML = `
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <!-- Left Column: Sites List -->
+                <div class="lg:col-span-4 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+                    <div class="p-4 border-b border-slate-200 space-y-3">
+                        <div class="flex items-center justify-between gap-2">
+                            <h2 class="text-sm font-extrabold text-slate-900">Sites (${filteredSites.length})</h2>
+                            <button onclick="openSiteModal()" class="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm">
+                                <i class="fa-solid fa-plus mr-1"></i>Add Site
+                            </button>
+                        </div>
+                        <div class="flex gap-2 text-xs">
+                            <input id="site-search-input" type="text" value="${esc(siteSearch)}"
+                                oninput="siteSearch=this.value; renderSitesPage(); refocusInput('site-search-input');"
+                                placeholder="Search customer, site, code..."
+                                class="flex-1 min-w-0 rounded-xl border border-slate-300 px-3 py-2">
+                            <select onchange="siteStatusFilter=this.value; renderSitesPage();" class="rounded-xl border border-slate-300 px-2.5 py-2 bg-white font-semibold">
+                                <option value="Active" ${siteStatusFilter === 'Active' ? 'selected' : ''}>Active</option>
+                                <option value="Inactive" ${siteStatusFilter === 'Inactive' ? 'selected' : ''}>Inactive</option>
+                                <option value="All" ${siteStatusFilter === 'All' ? 'selected' : ''}>All</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="divide-y divide-slate-100 max-h-[68vh] overflow-y-auto">
+                        ${filteredSites.length === 0 ? `
+                            <div class="p-6 text-center text-xs text-slate-500">
+                                <p class="font-bold text-slate-700">No sites found</p>
+                                <p class="mt-1">Add a site manually or upload your Sites CSV under <a href="admin.html#import" class="text-blue-600 hover:underline font-bold">CSV Import</a>.</p>
+                            </div>
+                        ` : filteredSites.map(s => {
+                            const key = getSiteKey(s);
+                            const isSelected = key === selectedSiteKey;
+                            const unitCount = equipment.filter(e => e.siteKey === key && (e.Equipment_Status || 'Active') !== 'Decommissioned').length;
+                            return `
+                                <button onclick="selectSite('${esc(key)}')" class="w-full text-left p-3.5 transition flex items-start justify-between gap-2 ${isSelected ? 'bg-red-50 border-l-4 border-red-600' : 'hover:bg-slate-50 border-l-4 border-transparent'}">
+                                    <div class="min-w-0">
+                                        <div class="text-xs font-extrabold text-slate-900 truncate">${esc(s.Customer_Name)}</div>
+                                        <div class="text-[11px] font-semibold text-slate-600 truncate">${esc(s.Site_Name)}</div>
+                                        <div class="text-[10px] text-slate-400 font-mono mt-0.5">${esc(key)}</div>
+                                    </div>
+                                    <span class="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${isSelected ? 'bg-red-100 text-red-800' : 'bg-slate-100 text-slate-600'}">${unitCount} unit${unitCount === 1 ? '' : 's'}</span>
+                                </button>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
+
+                <!-- Right Column: Selected Site Details & Equipment -->
+                <div class="lg:col-span-8 space-y-5">
+                    ${!selectedSite ? `
+                        <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-12 text-center text-xs text-slate-500">
+                            <i class="fa-solid fa-building text-3xl text-slate-300 mb-3"></i>
+                            <p class="text-sm font-extrabold text-slate-800">Select or Add a Site</p>
+                            <p class="mt-1">Choose a commercial site from the left to view contact details and manage its HVAC equipment.</p>
+                        </div>
+                    ` : `
+                        <!-- Site Detail Card -->
+                        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+                            <div class="flex flex-wrap items-start justify-between gap-3">
+                                <div>
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <h2 class="text-lg font-extrabold text-slate-900">${esc(selectedSite.Customer_Name)} — ${esc(selectedSite.Site_Name)}</h2>
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${(selectedSite.Contract_Status || 'Active') === 'Active' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}">${esc(selectedSite.Contract_Status || 'Active')}</span>
+                                    </div>
+                                    <p class="text-xs font-mono text-slate-500 mt-0.5">
+                                        Site Key: <strong class="text-slate-800">${esc(getSiteKey(selectedSite))}</strong>
+                                        ${selectedSite.Customer_Code ? ` • Cust: ${esc(selectedSite.Customer_Code)}` : ''}
+                                        ${selectedSite.Site_Code ? ` • Site: ${esc(selectedSite.Site_Code)}` : ''}
+                                    </p>
+                                </div>
+                                <div class="flex items-center gap-2 text-xs">
+                                    <button onclick="openSiteModal('${esc(selectedSite.id)}')" class="px-3 py-1.5 rounded-xl border border-slate-300 hover:bg-slate-50 font-bold text-slate-700">
+                                        <i class="fa-solid fa-pen mr-1"></i>Edit Site
+                                    </button>
+                                    <button onclick="confirmDeleteSite('${esc(selectedSite.id)}')" class="px-3 py-1.5 rounded-xl border border-rose-200 hover:bg-rose-50 font-bold text-rose-600">
+                                        <i class="fa-solid fa-trash-can"></i>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100 text-xs">
+                                <div>
+                                    <span class="text-[10px] font-bold uppercase text-slate-400 block">Site Address</span>
+                                    <span class="font-semibold text-slate-800">${esc(selectedSite.Site_Address || '—')}</span>
+                                </div>
+                                <div>
+                                    <span class="text-[10px] font-bold uppercase text-slate-400 block">Primary Contact</span>
+                                    <span class="font-semibold text-slate-800">${esc(selectedSite.Contact_Name || '—')}</span>
+                                </div>
+                                <div>
+                                    <span class="text-[10px] font-bold uppercase text-slate-400 block">Phone / Email</span>
+                                    <span class="font-semibold text-slate-800">${esc(selectedSite.Contact_Phone || '—')}${selectedSite.Contact_Email ? `<br><span class="text-slate-500 font-normal">${esc(selectedSite.Contact_Email)}</span>` : ''}</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Equipment Roster Card -->
+                        <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                            <div class="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                                <div>
+                                    <h3 class="text-sm font-extrabold text-slate-900">Equipment Roster (${filteredUnits.length})</h3>
+                                    <p class="text-[11px] text-slate-500">Units linked to ${esc(getSiteKey(selectedSite))}</p>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2 text-xs">
+                                    <input id="eq-search-input" type="text" value="${esc(eqSearch)}"
+                                        oninput="eqSearch=this.value; renderSitesPage(); refocusInput('eq-search-input');"
+                                        placeholder="Search tag, type, model..."
+                                        class="rounded-xl border border-slate-300 px-3 py-1.5 w-44">
+                                    <select onchange="eqStatusFilter=this.value; renderSitesPage();" class="rounded-xl border border-slate-300 px-2.5 py-1.5 bg-white font-semibold">
+                                        <option value="Active" ${eqStatusFilter === 'Active' ? 'selected' : ''}>Active</option>
+                                        <option value="Decommissioned" ${eqStatusFilter === 'Decommissioned' ? 'selected' : ''}>Decommissioned</option>
+                                        <option value="All" ${eqStatusFilter === 'All' ? 'selected' : ''}>All</option>
+                                    </select>
+                                    <button onclick="openEquipmentModal()" class="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm">
+                                        <i class="fa-solid fa-plus mr-1"></i>Add Equipment
+                                    </button>
+                                </div>
+                            </div>
+
+                            ${filteredUnits.length === 0 ? `
+                                <div class="p-8 text-center text-xs text-slate-500">
+                                    No equipment units match this filter. Click <strong>Add Equipment</strong> or import your Equipment CSV.
+                                </div>
+                            ` : `
+                                <div class="divide-y divide-slate-100">
+                                    ${filteredUnits.map(eq => {
+                                        const isDecomm = eq.Equipment_Status === 'Decommissioned';
+                                        return `
+                                            <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50">
+                                                <div class="flex items-start gap-3 min-w-0">
+                                                    ${eq.dataPlatePhoto ? `
+                                                        <button onclick="viewPhotoModal('${esc(eq.Equipment_ID)}', '${esc(eq.id)}')" title="View Data Plate Photo" class="w-12 h-12 rounded-xl overflow-hidden border border-slate-200 shrink-0 bg-slate-100">
+                                                            <img src="${eq.dataPlatePhoto}" alt="Data Plate" class="w-full h-full object-cover">
+                                                        </button>
+                                                    ` : `
+                                                        <div class="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200 text-slate-400 flex items-center justify-center shrink-0">
+                                                            <i class="fa-solid fa-fan"></i>
+                                                        </div>
+                                                    `}
+                                                    <div class="min-w-0 text-xs">
+                                                        <div class="flex flex-wrap items-center gap-2">
+                                                            <span class="font-mono font-extrabold text-slate-900">${esc(eq.Equipment_ID)}</span>
+                                                            <span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 text-[10px] font-bold">${esc(eq.Equipment_Type)}</span>
+                                                            ${isDecomm ? '<span class="px-2 py-0.5 rounded-md bg-slate-200 text-slate-600 text-[10px] font-bold">Decommissioned</span>' : ''}
+                                                        </div>
+                                                        <div class="text-slate-600 mt-0.5">
+                                                            ${[eq.Manufacturer, eq.Model ? `Mod: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : ''].filter(Boolean).map(esc).join(' • ') || 'No make/model recorded'}
+                                                        </div>
+                                                        <div class="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5">
+                                                            ${eq.Location ? `<span><i class="fa-solid fa-location-dot mr-1 text-slate-400"></i>${esc(eq.Location)}</span>` : ''}
+                                                            ${eq.Filter_Size ? `<span><i class="fa-solid fa-filter mr-1 text-slate-400"></i>Filters: ${esc(eq.Filter_Size)}${eq.Filter_Qty ? ` (x${esc(eq.Filter_Qty)})` : ''}</span>` : ''}
+                                                            ${eq.Belt_Size ? `<span><i class="fa-solid fa-circle-notch mr-1 text-slate-400"></i>Belts: ${esc(eq.Belt_Size)}${eq.Belt_Qty ? ` (x${esc(eq.Belt_Qty)})` : ''}</span>` : ''}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                                <div class="flex items-center gap-2 shrink-0 text-xs">
+                                                    <button onclick="openEquipmentModal('${esc(eq.id)}')" class="px-3 py-1.5 rounded-xl border border-slate-300 hover:bg-white font-bold text-slate-700">Edit</button>
+                                                    <button onclick="toggleEquipmentStatus('${esc(eq.id)}')" class="px-3 py-1.5 rounded-xl border ${isDecomm ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50' : 'border-amber-200 text-amber-700 hover:bg-amber-50'} font-bold">
+                                                        ${isDecomm ? 'Reactivate' : 'Decommission'}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        `;
+                                    }).join('')}
+                                </div>
+                            `}
+                        </div>
+                    `}
+                </div>
+            </div>
+        `;
+    }
+
+    function refocusInput(id) {
+        const el = document.getElementById(id);
+        if (el) {
+            el.focus();
+            const len = el.value.length;
+            el.setSelectionRange(len, len);
+        }
+    }
+
+    /* =====================================================================
+       SITE ADD / EDIT / DELETE MODALS
+       ===================================================================== */
+    function openSiteModal(siteId = null) {
+        const s = siteId ? sites.find(x => x.id === siteId) : null;
+        const body = `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Customer Code (Spectrum)</label>
+                    <input id="st-cust-code" type="text" value="${esc(s?.Customer_Code || '')}" placeholder="e.g., 1001" oninput="syncSiteKeyPreview()" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Site Code (Spectrum)</label>
+                    <input id="st-site-code" type="text" value="${esc(s?.Site_Code || '')}" placeholder="e.g., 01" oninput="syncSiteKeyPreview()" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                </div>
+                <div class="sm:col-span-2">
+                    <label class="block font-bold text-slate-700 mb-1">Site Key *</label>
+                    <input id="st-key" type="text" value="${esc(s ? getSiteKey(s) : '')}" ${s ? 'readonly' : ''} placeholder="Auto-filled as CustomerCode-SiteCode (e.g., 1001-01)" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold ${s ? 'bg-slate-100 text-slate-500' : ''}">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Customer Name *</label>
+                    <input id="st-cust-name" type="text" value="${esc(s?.Customer_Name || '')}" placeholder="e.g., Champlain Medical" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Site Name *</label>
+                    <input id="st-site-name" type="text" value="${esc(s?.Site_Name || '')}" placeholder="e.g., Main Clinic" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div class="sm:col-span-2">
+                    <label class="block font-bold text-slate-700 mb-1">Site Address</label>
+                    <input id="st-address" type="text" value="${esc(s?.Site_Address || '')}" placeholder="123 Pearl St, Burlington, VT 05401" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Contact Name</label>
+                    <input id="st-contact" type="text" value="${esc(s?.Contact_Name || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Contact Phone</label>
+                    <input id="st-phone" type="text" value="${esc(s?.Contact_Phone || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Contact Email</label>
+                    <input id="st-email" type="email" value="${esc(s?.Contact_Email || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Contract Status</label>
+                    <select id="st-status" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
+                        <option value="Active" ${(s?.Contract_Status || 'Active') === 'Active' ? 'selected' : ''}>Active</option>
+                        <option value="Inactive" ${s?.Contract_Status === 'Inactive' ? 'selected' : ''}>Inactive</option>
+                    </select>
+                </div>
+            </div>
+        `;
+        const footer = `
+            <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+            <button onclick="saveSite('${esc(siteId || '')}')" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold">Save Site</button>
+        `;
+        openModal(s ? 'Edit Commercial Site' : 'Add Commercial Site', body, footer, 'max-w-2xl');
+    }
+
+    function syncSiteKeyPreview() {
+        const keyInput = document.getElementById('st-key');
+        if (!keyInput || keyInput.readOnly) return;
+        const cc = document.getElementById('st-cust-code').value.trim();
+        const sc = document.getElementById('st-site-code').value.trim();
+        if (cc && sc) keyInput.value = `${cc}-${sc}`;
+        else if (cc || sc) keyInput.value = cc || sc;
+    }
+
+    async function saveSite(siteId) {
+        const custCode = document.getElementById('st-cust-code').value.trim();
+        const siteCode = document.getElementById('st-site-code').value.trim();
+        const custName = document.getElementById('st-cust-name').value.trim();
+        const siteName = document.getElementById('st-site-name').value.trim();
+        let siteKey = document.getElementById('st-key').value.trim();
+
+        if (!custName || !siteName) return showToast('Customer Name and Site Name are required.', 'error');
+        if (!siteKey) siteKey = (custCode && siteCode) ? `${custCode}-${siteCode}` : safeDocId(`${custName}_${siteName}`);
+
+        const docId = siteId || safeDocId(siteKey);
+        const data = {
+            siteKey,
+            Customer_Code: custCode,
+            Site_Code: siteCode,
+            Customer_Name: custName,
+            Site_Name: siteName,
+            Site_Address: document.getElementById('st-address').value.trim(),
+            Contact_Name: document.getElementById('st-contact').value.trim(),
+            Contact_Phone: document.getElementById('st-phone').value.trim(),
+            Contact_Email: document.getElementById('st-email').value.trim(),
+            Contract_Status: document.getElementById('st-status').value,
+            updatedAt: new Date().toISOString()
+        };
+
+        try {
+            await db.collection('sites').doc(docId).set(data, { merge: true });
+            selectedSiteKey = siteKey;
+            closeModal();
+            showToast(`Site ${custName} — ${siteName} saved.`, 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to save site.', 'error');
+        }
+    }
+
+    function confirmDeleteSite(siteId) {
+        const s = sites.find(x => x.id === siteId);
+        if (!s) return;
+        const unitCount = equipment.filter(e => e.siteKey === getSiteKey(s)).length;
+        openModal(
+            'Delete Site?',
+            `<p class="text-xs text-slate-700">Delete <strong>${esc(s.Customer_Name)} — ${esc(s.Site_Name)}</strong>?</p>
+             ${unitCount > 0 ? `<p class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3 mt-3">This site currently has <strong>${unitCount}</strong> equipment unit(s). Deleting the site will leave those units unlinked unless you delete them too.</p>` : ''}`,
+            `<button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+             <button onclick="deleteSite('${esc(siteId)}')" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">Delete Site</button>`,
+            'max-w-md'
+        );
+    }
+
+    async function deleteSite(siteId) {
+        try {
+            await db.collection('sites').doc(siteId).delete();
+            closeModal();
+            showToast('Site deleted.', 'info');
+        } catch (err) {
+            showToast(err.message || 'Failed to delete site.', 'error');
+        }
+    }
+
+    /* =====================================================================
+       EQUIPMENT ADD / EDIT / DATA PLATE PHOTO
+       ===================================================================== */
+    function openEquipmentModal(eqId = null) {
+        if (!selectedSiteKey) return showToast('Select a site first.', 'warning');
+        const eq = eqId ? equipment.find(x => x.id === eqId) : null;
+        pendingDataPlatePhoto = eq?.dataPlatePhoto || '';
+
+        const knownTypes = getKnownEquipmentTypes();
+        const currentType = eq?.Equipment_Type || '';
+        const isCustomType = Boolean(currentType && !knownTypes.includes(currentType));
+
+        const body = `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Unit Tag / Equipment ID *</label>
+                    <input id="eq-tag" type="text" value="${esc(eq?.Equipment_ID || '')}" placeholder="e.g., RTU-1, AHU-2" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Equipment Type *</label>
+                    <select id="eq-type-select" onchange="toggleCustomEqType(this.value)" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white font-semibold">
+                        <option value="">-- Select Equipment Type --</option>
+                        ${knownTypes.map(t => `<option value="${esc(t)}" ${currentType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+                        <option value="__CUSTOM__" ${isCustomType || knownTypes.length === 0 ? 'selected' : ''}>+ Enter Custom Type...</option>
+                    </select>
+                    <input id="eq-type-custom" type="text" value="${esc(isCustomType ? currentType : '')}" placeholder="Type new Equipment Type..." class="mt-2 w-full rounded-xl border border-slate-300 px-3 py-2 ${isCustomType || knownTypes.length === 0 ? '' : 'hidden'}">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Manufacturer</label>
+                    <input id="eq-make" type="text" value="${esc(eq?.Manufacturer || '')}" placeholder="e.g., Carrier, Trane" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Model #</label>
+                    <input id="eq-model" type="text" value="${esc(eq?.Model || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Serial #</label>
+                    <input id="eq-serial" type="text" value="${esc(eq?.Serial || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Location / Area Served</label>
+                    <input id="eq-location" type="text" value="${esc(eq?.Location || '')}" placeholder="e.g., Main Roof, Mech Room" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Filter Size</label>
+                    <input id="eq-filter-size" type="text" value="${esc(eq?.Filter_Size || '')}" placeholder="e.g., 20x25x2" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Filter Qty</label>
+                    <input id="eq-filter-qty" type="text" value="${esc(eq?.Filter_Qty || '')}" placeholder="e.g., 4" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Belt Size</label>
+                    <input id="eq-belt-size" type="text" value="${esc(eq?.Belt_Size || '')}" placeholder="e.g., A48" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Belt Qty</label>
+                    <input id="eq-belt-qty" type="text" value="${esc(eq?.Belt_Qty || '')}" placeholder="e.g., 1" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Status</label>
+                    <select id="eq-status" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
+                        <option value="Active" ${(eq?.Equipment_Status || 'Active') === 'Active' ? 'selected' : ''}>Active</option>
+                        <option value="Decommissioned" ${eq?.Equipment_Status === 'Decommissioned' ? 'selected' : ''}>Decommissioned</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Unit Data Plate Photo</label>
+                    <input type="file" accept="image/*" capture="environment" onchange="handleDataPlateUpload(event)" class="w-full text-[11px] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-900 file:text-white file:font-bold">
+                </div>
+                <div id="eq-photo-preview-wrap" class="sm:col-span-2 ${pendingDataPlatePhoto ? '' : 'hidden'}">
+                    <div class="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                        <img id="eq-photo-preview" src="${pendingDataPlatePhoto}" alt="Data Plate Preview" class="w-20 h-20 rounded-lg object-cover border border-slate-200">
+                        <div class="flex-1 text-[11px] text-slate-600">Data plate photo attached (auto-compressed for cloud sync).</div>
+                        <button type="button" onclick="clearDataPlatePhoto()" class="px-2.5 py-1.5 rounded-lg bg-rose-100 text-rose-700 font-bold">Remove</button>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        const footer = `
+            <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+            <button onclick="saveEquipment('${esc(eqId || '')}')" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold">Save Equipment</button>
+        `;
+        openModal(eq ? `Edit ${eq.Equipment_ID}` : 'Add Equipment Unit', body, footer, 'max-w-2xl');
+    }
+
+    function toggleCustomEqType(val) {
+        const customInput = document.getElementById('eq-type-custom');
+        if (!customInput) return;
+        customInput.classList.toggle('hidden', val !== '__CUSTOM__');
+        if (val === '__CUSTOM__') customInput.focus();
+    }
+
+    function compressImageToDataUrl(file, maxDim = 900, quality = 0.72) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    let w = img.width;
+                    let h = img.height;
+                    if (w > maxDim || h > maxDim) {
+                        if (w > h) { h = Math.round(h * (maxDim / w)); w = maxDim; }
+                        else { w = Math.round(w * (maxDim / h)); h = maxDim; }
+                    }
+                    const canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
+                    canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+                    resolve(canvas.toDataURL('image/jpeg', quality));
+                };
+                img.onerror = reject;
+                img.src = e.target.result;
+            };
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+        });
+    }
+
+    async function handleDataPlateUpload(event) {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        try {
+            pendingDataPlatePhoto = await compressImageToDataUrl(file);
+            document.getElementById('eq-photo-preview').src = pendingDataPlatePhoto;
+            document.getElementById('eq-photo-preview-wrap').classList.remove('hidden');
+        } catch (err) {
+            showToast('Could not process image file.', 'error');
+        }
+    }
+
+    function clearDataPlatePhoto() {
+        pendingDataPlatePhoto = '';
+        document.getElementById('eq-photo-preview-wrap').classList.add('hidden');
+    }
+
+    function viewPhotoModal(tag, eqId) {
+        const eq = equipment.find(x => x.id === eqId);
+        if (!eq?.dataPlatePhoto) return;
+        openModal(
+            `${tag} — Unit Data Plate`,
+            `<img src="${eq.dataPlatePhoto}" alt="Data Plate" class="w-full rounded-xl border border-slate-200">`,
+            `<button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>`,
+            'max-w-xl'
+        );
+    }
+
+    async function saveEquipment(eqId) {
+        const tag = document.getElementById('eq-tag').value.trim();
+        const selType = document.getElementById('eq-type-select').value;
+        const eqType = selType === '__CUSTOM__'
+            ? document.getElementById('eq-type-custom').value.trim()
+            : selType.trim();
+
+        if (!tag) return showToast('Unit Tag / Equipment ID is required.', 'error');
+        if (!eqType) return showToast('Equipment Type is required.', 'error');
+
+        const docId = eqId || safeDocId(`${selectedSiteKey}__${tag}`);
+        const data = {
+            siteKey: selectedSiteKey,
+            Equipment_ID: tag,
+            Equipment_Type: eqType,
+            Manufacturer: document.getElementById('eq-make').value.trim(),
+            Model: document.getElementById('eq-model').value.trim(),
+            Serial: document.getElementById('eq-serial').value.trim(),
+            Location: document.getElementById('eq-location').value.trim(),
+            Filter_Size: document.getElementById('eq-filter-size').value.trim(),
+            Filter_Qty: document.getElementById('eq-filter-qty').value.trim(),
+            Belt_Size: document.getElementById('eq-belt-size').value.trim(),
+            Belt_Qty: document.getElementById('eq-belt-qty').value.trim(),
+            Equipment_Status: document.getElementById('eq-status').value,
+            dataPlatePhoto: pendingDataPlatePhoto || '',
+            updatedAt: new Date().toISOString()
+        };
+
+        try {
+            await db.collection('equipment').doc(docId).set(data, { merge: true });
+            closeModal();
+            showToast(`${tag} saved.`, 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to save equipment.', 'error');
+        }
+    }
+
+    async function toggleEquipmentStatus(eqId) {
+        const eq = equipment.find(x => x.id === eqId);
+        if (!eq) return;
+        const nextStatus = eq.Equipment_Status === 'Decommissioned' ? 'Active' : 'Decommissioned';
+        try {
+            await db.collection('equipment').doc(eqId).update({ Equipment_Status: nextStatus });
+            showToast(`${eq.Equipment_ID} marked ${nextStatus}.`, 'info');
+        } catch (err) {
+            showToast(err.message || 'Failed to update equipment status.', 'error');
+        }
+    }
+</script>
+</body>
+</html>

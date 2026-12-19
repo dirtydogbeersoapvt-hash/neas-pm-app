@@ -11,7 +11,6 @@
         body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background-color: #f1f5f9; color: #0f172a; }
     </style>
 
-    <!-- Firebase Compat SDKs -->
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
     <script src="shared.js"></script>
@@ -55,8 +54,8 @@
     function updateSidebarHighlight() {
         document.querySelectorAll('#app-sidebar nav a').forEach(a => {
             const href = a.getAttribute('href') || '';
-            const isMatch = href === `admin.html#${activeTab}`;
             if (href.startsWith('admin.html#')) {
+                const isMatch = href === `admin.html#${activeTab}`;
                 a.className = isMatch
                     ? 'w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold transition bg-red-600 text-white shadow-sm'
                     : 'w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold transition text-slate-300 hover:bg-slate-800 hover:text-white';
@@ -69,6 +68,15 @@
         window.location.hash = tab;
         updateSidebarHighlight();
         renderAdminPage();
+    }
+
+    function refocusInput(id) {
+        const el = document.getElementById(id);
+        if (el) {
+            el.focus();
+            const len = el.value.length;
+            el.setSelectionRange(len, len);
+        }
     }
 
     function subscribeToAdminData() {
@@ -148,7 +156,6 @@
             </div>
 
             <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
-                <!-- Sites CSV -->
                 <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-col justify-between gap-4">
                     <div class="space-y-2">
                         <div class="flex items-center gap-2.5">
@@ -173,7 +180,6 @@
                     </div>
                 </div>
 
-                <!-- Equipment CSV -->
                 <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-col justify-between gap-4">
                     <div class="space-y-2">
                         <div class="flex items-center gap-2.5">
@@ -198,7 +204,6 @@
                     </div>
                 </div>
 
-                <!-- Task Matrix CSV -->
                 <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-col justify-between gap-4">
                     <div class="space-y-2">
                         <div class="flex items-center gap-2.5">
@@ -229,11 +234,10 @@
                 <span id="import-status-text" class="font-semibold">Importing records...</span>
             </div>
 
-            <!-- Backup Card -->
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-wrap items-center justify-between gap-4 text-xs">
                 <div>
                     <h3 class="text-sm font-extrabold text-slate-900">Full Cloud Backup</h3>
-                    <p class="text-slate-500 mt-0.5">Download a complete JSON snapshot of your Sites, Equipment, Tasks, Team, and Work Orders from Firebase.</p>
+                    <p class="text-slate-500 mt-0.5">Download a complete JSON snapshot of your Sites, Equipment, Tasks, Team, Work Orders, Deficiencies, and Change Queue from Firebase.</p>
                 </div>
                 <button onclick="downloadFullBackup()" class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">
                     <i class="fa-solid fa-cloud-arrow-down mr-1.5"></i>Export JSON Backup
@@ -354,9 +358,9 @@
                             Customer_Name: custName || siteKey,
                             Site_Name: siteName || siteKey,
                             Site_Address: pickField(r, ['Site_Address', 'Address', 'Street_Address']),
-                            Contact_Name: pickField(r, ['Contact_Name', 'Contact']),
-                            Contact_Phone: pickField(r, ['Contact_Phone', 'Phone']),
-                            Contact_Email: pickField(r, ['Contact_Email', 'Email']),
+                            Contact_Name: pickField(r, ['Primary_Contact_Name', 'Contact_Name', 'Contact']),
+                            Contact_Phone: pickField(r, ['Primary_Contact_Phone', 'Contact_Phone', 'Phone']),
+                            Contact_Email: pickField(r, ['Primary_Contact_Email', 'Contact_Email', 'Email']),
                             Contract_Status: pickField(r, ['Contract_Status', 'Status']) || 'Active',
                             updatedAt: new Date().toISOString()
                         }
@@ -435,7 +439,7 @@
 
     function downloadTemplate(type) {
         const templates = {
-            sites: 'Customer_Code,Site_Code,Site_Key,Customer_Name,Site_Name,Site_Address,Contact_Name,Contact_Phone,Contact_Email,Contract_Status\n1001,01,1001-01,Champlain Medical,Main Clinic,123 Pearl St Burlington VT,Jane Doe,802-555-0100,jane@example.com,Active\n',
+            sites: 'Customer_Code,Site_Code,Site_Key,Customer_Name,Site_Name,Site_Address,Primary_Contact_Name,Primary_Contact_Phone,Primary_Contact_Email,Contract_Status\n1001,01,1001-01,Champlain Medical,Main Clinic,123 Pearl St Burlington VT,Jane Doe,802-555-0100,jane@example.com,Active\n',
             equipment: 'Site_Key,Equipment_ID,Equipment_Type,Manufacturer,Model,Serial,Location,Filter_Size,Filter_Qty,Belt_Size,Belt_Qty,Equipment_Status\n1001-01,RTU-1,Rooftop Unit,Carrier,48TCED06,1234G56789,Main Roof,20x25x2,4,A48,1,Active\n',
             tasks: 'Equipment_Type,Visit_Type,Task_Order,Task_Group_Mode,Task_Description,Reading_Label,Reading_Unit,Requires_Photo_On_Fail\nRooftop Unit,Cooling,1,Combined_Checkbox,Inspect condenser coils and clean debris,,,No\nRooftop Unit,Cooling,2,Individual_Reading,Record supply and return air temperature delta,Delta T,°F,Yes\n'
         };
@@ -451,7 +455,7 @@
     async function downloadFullBackup() {
         try {
             showToast('Preparing cloud backup...', 'info');
-            const names = ['sites', 'equipment', 'tasks', 'users', 'workOrders', 'changeQueue'];
+            const names = ['sites', 'equipment', 'tasks', 'users', 'workOrders', 'deficiencies', 'changeQueue'];
             const backup = { exportedAt: new Date().toISOString(), collections: {} };
             for (const name of names) {
                 const snap = await db.collection(name).get();
@@ -490,7 +494,7 @@
         return `
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
-                    <input type="text" value="${esc(taskSearch)}" oninput="taskSearch=this.value; renderAdminPage();" placeholder="Search tasks..." class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-56">
+                    <input id="task-search-input" type="text" value="${esc(taskSearch)}" oninput="taskSearch=this.value; renderAdminPage(); refocusInput('task-search-input');" placeholder="Search tasks..." class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-56">
                     <select onchange="taskEqFilter=this.value; renderAdminPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-semibold">
                         <option value="All">All Equipment Types</option>
                         ${eqTypes.map(et => `<option value="${esc(et)}" ${taskEqFilter === et ? 'selected' : ''}>${esc(et)}</option>`).join('')}
@@ -653,7 +657,7 @@
         return `
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div class="flex flex-wrap items-center gap-2">
-                    <input type="text" value="${esc(userSearch)}" oninput="userSearch=this.value; renderAdminPage();" placeholder="Search name, role, or tech #..." class="rounded-xl border border-slate-300 px-3 py-2 w-56">
+                    <input id="user-search-input" type="text" value="${esc(userSearch)}" oninput="userSearch=this.value; renderAdminPage(); refocusInput('user-search-input');" placeholder="Search name, role, or tech #..." class="rounded-xl border border-slate-300 px-3 py-2 w-56">
                     <select onchange="userSortBy=this.value; renderAdminPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-semibold">
                         <option value="name" ${userSortBy === 'name' ? 'selected' : ''}>Sort by Name</option>
                         <option value="role" ${userSortBy === 'role' ? 'selected' : ''}>Sort by Role</option>

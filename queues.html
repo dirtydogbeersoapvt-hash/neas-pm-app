@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Queues &amp; Office Review — New England Air Systems</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background-color: #f1f5f9; color: #0f172a; }
+        @media print {
+            #app-shell, #modal-backdrop, #toast-container { display: none !important; }
+            #print-container { display: block !important; padding: 0 !important; }
+            body { background-color: #ffffff !important; }
+            .avoid-break { page-break-inside: avoid; break-inside: avoid; }
+        }
+    </style>
+
+    <!-- Firebase Compat SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+    <script src="shared.js"></script>
+</head>
+<body class="antialiased">
+<script>
+    let deficiencies = [];
+    let workOrders = [];
+    let changeQueue = [];
+    let sites = [];
+    let users = [];
+
+    let activeTab = getHashTab();
+    let defStatusFilter = 'Open';
+    let defSearch = '';
+    let reviewFilter = 'Pending Office Review';
+    let reviewSearch = '';
+    let changeStatusFilter = 'Pending';
+    let changeSearch = '';
+
+    const CHANGE_FIELDS = [
+        ['Manufacturer', 'Manufacturer'],
+        ['Model', 'Model #'],
+        ['Serial', 'Serial #'],
+        ['Location', 'Location'],
+        ['Filter_Size', 'Filter Size'],
+        ['Filter_Qty', 'Filter Qty'],
+        ['Belt_Size', 'Belt Size'],
+        ['Belt_Qty', 'Belt Qty']
+    ];
+
+    function getHashTab() {
+        const h = (window.location.hash || '').replace('#', '').toLowerCase();
+        if (h === 'review' || h === 'changes' || h === 'deficiencies') return h;
+        return 'deficiencies';
+    }
+
+    initPage({
+        activePage: activeTab,
+        title: 'Queues & Office Review',
+        subtitle: 'Track failed inspection items, approve completed Work Orders, and review equipment updates.',
+        adminOnly: false,
+        onReady: () => {
+            if (!isAdmin() && (activeTab === 'review' || activeTab === 'changes')) {
+                activeTab = 'deficiencies';
+                window.location.hash = 'deficiencies';
+            }
+            updateSidebarHighlight();
+            window.addEventListener('hashchange', () => {
+                let next = getHashTab();
+                if (!isAdmin() && (next === 'review' || next === 'changes')) next = 'deficiencies';
+                activeTab = next;
+                updateSidebarHighlight();
+                renderQueuesPage();
+            });
+            subscribeToQueues();
+        }
+    });
+
+    function updateSidebarHighlight() {
+        document.querySelectorAll('#app-sidebar nav a').forEach(a => {
+            const href = a.getAttribute('href') || '';
+            if (href.startsWith('queues.html#')) {
+                const isMatch = href === `queues.html#${activeTab}`;
+                a.className = isMatch
+                    ? 'w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold transition bg-red-600 text-white shadow-sm'
+                    : 'w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold transition text-slate-300 hover:bg-slate-800 hover:text-white';
+            }
+        });
+    }
+
+    function switchTab(tab) {
+        if (!isAdmin() && (tab === 'review' || tab === 'changes')) return;
+        activeTab = tab;
+        window.location.hash = tab;
+        updateSidebarHighlight();
+        renderQueuesPage();
+    }
+
+    function subscribeToQueues() {
+        db.collection('deficiencies').onSnapshot((snap) => {
+            deficiencies = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                .sort((a, b) => String(b.reportedAt || '').localeCompare(String(a.reportedAt || '')));
+            renderQueuesPage();
+        }, (err) => console.error(err));
+
+        db.collection('workOrders').orderBy('createdAt', 'desc').onSnapshot((snap) => {
+            workOrders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            renderQueuesPage();
+        }, (err) => console.error(err));
+
+        db.collection('changeQueue').onSnapshot((snap) => {
+            changeQueue = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                .sort((a, b) => String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')));
+            renderQueuesPage();
+        }, (err) => console.error(err));
+
+        db.collection('sites').onSnapshot((snap) => {
+            sites = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            renderQueuesPage();
+        });
+
+        db.collection('users').onSnapshot((snap) => {
+            users = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            renderQueuesPage();
+        });
+    }
+
+    function getVisibleDeficiencies() {
+        if (isAdmin()) return deficiencies;
+        const myId = window.currentUserProfile?.id;
+        const myName = window.currentUserProfile?.name;
+        const myWoIds = new Set(
+            workOrders
+                .filter(wo => Array.isArray(wo.assignedTechIds) && wo.assignedTechIds.includes(myId))
+                .map(wo => wo.id)
+        );
+        return deficiencies.filter(d => myWoIds.has(d.woId) || d.reportedBy === myName);
+    }
+
+    function renderQueuesPage() {
+        const main = document.getElementById('main-content');
+        if (!main) return;
+
+        const admin = isAdmin();
+        const openDefCount = getVisibleDeficiencies().filter(d => (d.status || 'Open') === 'Open').length;
+        const pendingReviewCount = workOrders.filter(w => w.status === 'Pending Office Review').length;
+        const pendingChangeCount = changeQueue.filter(c => (c.status || 'Pending') === 'Pending').length;
+
+        const tabBtn = (id, icon, label, count, badgeCls) => {
+            const on = activeTab === id;
+            return `
+                <button onclick="switchTab('${id}')" class="px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition ${on ? 'bg-slate-900 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
+                    <i class="fa-solid ${icon}"></i>
+                    <span>${label}</span>
+                    <span class="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${on ? 'bg-white/20 text-white' : badgeCls}">${count}</span>
+                </button>
+            `;
+        };
+
+        let bodyHtml = '';
+        if (activeTab === 'deficiencies') bodyHtml = renderDeficienciesTab();
+        else if (activeTab === 'review' && admin) bodyHtml = renderReviewTab();
+        else if (activeTab === 'changes' && admin) bodyHtml = renderChangesTab();
+        else bodyHtml = renderDeficienciesTab();
+
+        main.innerHTML = `
+            <div class="flex flex-wrap items-center gap-2">
+                ${tabBtn('deficiencies', 'fa-triangle-exclamation', 'Deficiency / Fail Queue', openDefCount, openDefCount > 0 ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600')}
+                ${admin ? tabBtn('review', 'fa-file-pdf', 'Office Review', pendingReviewCount, pendingReviewCount > 0 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600') : ''}
+                ${admin ? tabBtn('changes', 'fa-code-pull-request', 'Change Queue', pendingChangeCount, pendingChangeCount > 0 ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-600') : ''}
+            </div>
+            ${bodyHtml}
+        `;
+    }
+
+    function refocusInput(id) {
+        const el = document.getElementById(id);
+        if (el) {
+            el.focus();
+            const len = el.value.length;
+            el.setSelectionRange(len, len);
+        }
+    }
+
+    function viewFullPhoto(title, dataUrl) {
+        openModal(
+            title,
+            `<img src="${dataUrl}" alt="${esc(title)}" class="w-full rounded-xl border border-slate-200">`,
+            `<button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>`,
+            'max-w-xl'
+        );
+    }
+
+    /* =====================================================================
+       TAB 1: DEFICIENCY / FAIL QUEUE
+       ===================================================================== */
+    function renderDeficienciesTab() {
+        const admin = isAdmin();
+        const visible = getVisibleDeficiencies();
+        const filtered = visible.filter(d => {
+            const st = d.status || 'Open';
+            if (defStatusFilter !== 'All' && st !== defStatusFilter) return false;
+            return matchesSearchQuery([
+                d.woNumber, d.customerSite, d.siteKey, d.equipmentTag,
+                d.equipmentType, d.taskDescription, d.notes, d.reportedBy
+            ], defSearch);
+        });
+
+        const statusBadge = (st) => {
+            if (st === 'Resolved') return 'bg-emerald-100 text-emerald-800';
+            if (st === 'Quoted / In Progress') return 'bg-amber-100 text-amber-800';
+            return 'bg-rose-100 text-rose-800';
+        };
+
+        return `
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                    <input id="def-search" type="text" value="${esc(defSearch)}"
+                        oninput="defSearch=this.value; renderQueuesPage(); refocusInput('def-search');"
+                        placeholder="Search WO #, site, unit, task, notes..."
+                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-72">
+                    <select onchange="defStatusFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="Open" ${defStatusFilter === 'Open' ? 'selected' : ''}>Open</option>
+                        <option value="Quoted / In Progress" ${defStatusFilter === 'Quoted / In Progress' ? 'selected' : ''}>Quoted / In Progress</option>
+                        <option value="Resolved" ${defStatusFilter === 'Resolved' ? 'selected' : ''}>Resolved</option>
+                        <option value="All" ${defStatusFilter === 'All' ? 'selected' : ''}>All Statuses</option>
+                    </select>
+                </div>
+                <div class="text-slate-500 font-semibold">${filtered.length} deficienc${filtered.length === 1 ? 'y' : 'ies'} shown</div>
+            </div>
+
+            ${filtered.length === 0 ? `
+                <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-500">
+                    <i class="fa-solid fa-circle-check text-3xl text-emerald-400 mb-2"></i>
+                    <p class="text-sm font-extrabold text-slate-800">No Deficiencies Found</p>
+                    <p class="mt-1">Items marked <strong>Fail</strong> appear here automatically when a unit inspection is completed.</p>
+                </div>
+            ` : `
+                <div class="space-y-3">
+                    ${filtered.map(d => {
+                        const st = d.status || 'Open';
+                        const photos = Array.isArray(d.photos) ? d.photos : [];
+                        return `
+                            <div class="bg-white rounded-2xl border ${st === 'Open' ? 'border-rose-200' : 'border-slate-200'} shadow-sm p-4 sm:p-5 space-y-3 text-xs">
+                                <div class="flex flex-wrap items-start justify-between gap-3">
+                                    <div class="space-y-1">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${statusBadge(st)}">${esc(st)}</span>
+                                            <a href="workorder.html?id=${encodeURIComponent(d.woId || '')}" class="font-mono font-extrabold text-blue-600 hover:underline">WO #${esc(d.woNumber)}</a>
+                                            <span class="font-mono font-extrabold text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md">${esc(d.equipmentTag)}</span>
+                                            <span class="text-slate-500 font-semibold">${esc(d.equipmentType)}</span>
+                                        </div>
+                                        <div class="text-sm font-extrabold text-slate-900">${esc(d.customerSite || d.siteKey)}</div>
+                                        <div class="text-[11px] text-slate-500">Reported by <strong>${esc(d.reportedBy || 'Technician')}</strong> on ${esc(formatDate(d.reportedAt))}</div>
+                                    </div>
+
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        ${d.woId && d.eqId ? `
+                                            <a href="inspect.html?wo=${encodeURIComponent(d.woId)}&eq=${encodeURIComponent(d.eqId)}" class="px-3 py-1.5 rounded-xl border border-slate-300 hover:bg-slate-50 font-bold text-slate-700">
+                                                <i class="fa-solid fa-wrench mr-1"></i>Open Unit
+                                            </a>
+                                        ` : ''}
+                                        ${admin ? `
+                                            <select onchange="updateDeficiencyStatus('${esc(d.id)}', this.value)" class="rounded-xl border border-slate-300 px-2.5 py-1.5 bg-white font-bold text-slate-800">
+                                                <option value="Open" ${st === 'Open' ? 'selected' : ''}>Open</option>
+                                                <option value="Quoted / In Progress" ${st === 'Quoted / In Progress' ? 'selected' : ''}>Quoted / In Progress</option>
+                                                <option value="Resolved" ${st === 'Resolved' ? 'selected' : ''}>Resolved</option>
+                                            </select>
+                                        ` : ''}
+                                    </div>
+                                </div>
+
+                                <div class="p-3 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1">
+                                    <div class="font-extrabold text-rose-950">${esc(d.taskDescription)}</div>
+                                    <div class="text-rose-900">${esc(d.notes || 'No technician notes recorded.')}</div>
+                                </div>
+
+                                ${photos.length > 0 ? `
+                                    <div class="flex flex-wrap gap-2">
+                                        ${photos.map((src, idx) => {
+                                            const imgUrl = typeof src === 'string' ? src : src.dataUrl;
+                                            return `
+                                                <button onclick="openDefPhoto('${esc(d.id)}', ${idx})" class="w-20 h-20 rounded-xl overflow-hidden border border-slate-200 hover:ring-2 hover:ring-blue-500 transition">
+                                                    <img src="${imgUrl}" alt="Deficiency Photo" class="w-full h-full object-cover">
+                                                </button>
+                                            `;
+                                        }).join('')}
+                                    </div>
+                                ` : ''}
+
+                                ${d.officeNote ? `
+                                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-700">
+                                        <strong class="text-[10px] uppercase text-slate-500 mr-1.5">Office Note:</strong>${esc(d.officeNote)}
+                                    </div>
+                                ` : ''}
+
+                                ${admin ? `
+                                    <div class="flex items-center gap-2 pt-1">
+                                        <input id="def-note-${esc(d.id)}" type="text" value="${esc(d.officeNote || '')}" placeholder="Add quote #, follow-up WO, or resolution note..." class="flex-1 rounded-xl border border-slate-300 px-3 py-1.5 text-xs">
+                                        <button onclick="saveDeficiencyNote('${esc(d.id)}')" class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">Save Note</button>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `}
+        `;
+    }
+
+    function openDefPhoto(defId, idx) {
+        const d = deficiencies.find(x => x.id === defId);
+        const src = d?.photos?.[idx];
+        if (!src) return;
+        viewFullPhoto(`${d.equipmentTag} — Deficiency Photo`, typeof src === 'string' ? src : src.dataUrl);
+    }
+
+    async function updateDeficiencyStatus(defId, status) {
+        try {
+            await db.collection('deficiencies').doc(defId).update({
+                status,
+                updatedBy: window.currentUserProfile?.name || 'Office Admin',
+                updatedAt: new Date().toISOString()
+            });
+            showToast(`Deficiency marked ${status}.`, 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to update deficiency.', 'error');
+        }
+    }
+
+    async function saveDeficiencyNote(defId) {
+        const val = (document.getElementById(`def-note-${defId}`)?.value || '').trim();
+        try {
+            await db.collection('deficiencies').doc(defId).update({
+                officeNote: val,
+                updatedBy: window.currentUserProfile?.name || 'Office Admin',
+                updatedAt: new Date().toISOString()
+            });
+            showToast('Office note saved.', 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to save note.', 'error');
+        }
+    }
+
+    /* =====================================================================
+       TAB 2: OFFICE REVIEW (WORK ORDERS)
+       ===================================================================== */
+    function renderReviewTab() {
+        const filtered = workOrders.filter(wo => {
+            if (reviewFilter !== 'All' && wo.status !== reviewFilter) return false;
+            const site = sites.find(s => s.id === wo.siteKey || s.siteKey === wo.siteKey);
+            return matchesSearchQuery([
+                wo.woNumber, wo.siteKey, site?.Customer_Name, site?.Site_Name,
+                (wo.inspectionTypes || []).join(' '), wo.submittedBy
+            ], reviewSearch);
+        });
+
+        return `
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                    <input id="rev-search" type="text" value="${esc(reviewSearch)}"
+                        oninput="reviewSearch=this.value; renderQueuesPage(); refocusInput('rev-search');"
+                        placeholder="Search WO #, customer, site..."
+                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-72">
+                    <select onchange="reviewFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="Pending Office Review" ${reviewFilter === 'Pending Office Review' ? 'selected' : ''}>Pending Office Review</option>
+                        <option value="Approved & Closed" ${reviewFilter === 'Approved & Closed' ? 'selected' : ''}>Approved &amp; Closed</option>
+                        <option value="In Progress" ${reviewFilter === 'In Progress' ? 'selected' : ''}>In Progress</option>
+                        <option value="All" ${reviewFilter === 'All' ? 'selected' : ''}>All Work Orders</option>
+                    </select>
+                </div>
+                <div class="text-slate-500 font-semibold">${filtered.length} work order(s)</div>
+            </div>
+
+            ${filtered.length === 0 ? `
+                <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-500">
+                    <i class="fa-solid fa-clipboard-check text-3xl text-slate-300 mb-2"></i>
+                    <p class="text-sm font-extrabold text-slate-800">No Work Orders in This Queue</p>
+                    <p class="mt-1">Completed Work Orders submitted by field techs will appear here for final approval and customer PDF export.</p>
+                </div>
+            ` : `
+                <div class="space-y-3">
+                    ${filtered.map(wo => {
+                        const site = sites.find(s => s.id === wo.siteKey || s.siteKey === wo.siteKey);
+                        const units = wo.unitInspections || [];
+                        const doneCount = units.filter(u => u.completed).length;
+                        const failCount = units.reduce((sum, u) => sum + (u.checklist || []).filter(c => c.status === 'Fail').length, 0);
+                        const techNames = Array.from(new Set(wo.assignedTechIds || []))
+                            .map(id => users.find(u => u.id === id)?.name)
+                            .filter(Boolean)
+                            .join(', ') || 'Unassigned';
+
+                        return `
+                            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs">
+                                <div class="space-y-1.5">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <span class="font-mono text-sm font-extrabold text-blue-600">WO #${esc(wo.woNumber)}</span>
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${getStatusBadgeClass(wo.status)}">${esc(wo.status)}</span>
+                                        ${failCount > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">${failCount} Fail</span>` : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700">0 Fails</span>`}
+                                    </div>
+                                    <div class="text-sm font-extrabold text-slate-900">${esc(site ? `${site.Customer_Name} — ${site.Site_Name}` : wo.siteKey)}</div>
+                                    <div class="text-[11px] text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                                        <span><strong>Types:</strong> ${esc((wo.inspectionTypes || []).join(', '))}</span>
+                                        <span><strong>Tech(s):</strong> ${esc(techNames)}</span>
+                                        <span><strong>Units:</strong> ${doneCount}/${units.length} complete</span>
+                                        <span><strong>Date:</strong> ${esc(formatDate(wo.completedDate || wo.scheduledDate))}</span>
+                                    </div>
+                                </div>
+
+                                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                                    <a href="workorder.html?id=${encodeURIComponent(wo.id)}" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">
+                                        <i class="fa-solid fa-file-pdf mr-1.5"></i>Review &amp; PDF
+                                    </a>
+                                    ${wo.status === 'Pending Office Review' ? `
+                                        <button onclick="approveWoFromQueue('${esc(wo.id)}')" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">
+                                            <i class="fa-solid fa-check-double mr-1.5"></i>Approve &amp; Close
+                                        </button>
+                                        <button onclick="returnWoToTech('${esc(wo.id)}')" class="px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold">
+                                            Return to Tech
+                                        </button>
+                                    ` : ''}
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `}
+        `;
+    }
+
+    async function approveWoFromQueue(woId) {
+        try {
+            await db.collection('workOrders').doc(woId).update({
+                status: 'Approved & Closed',
+                approvedBy: window.currentUserProfile?.name || 'Office Admin',
+                approvedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            });
+            showToast('Work Order Approved & Closed.', 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to approve Work Order.', 'error');
+        }
+    }
+
+    async function returnWoToTech(woId) {
+        try {
+            await db.collection('workOrders').doc(woId).update({
+                status: 'In Progress',
+                updatedAt: new Date().toISOString()
+            });
+            showToast('Work Order returned to In Progress.', 'info');
+        } catch (err) {
+            showToast(err.message || 'Failed to return Work Order.', 'error');
+        }
+    }
+
+    /* =====================================================================
+       TAB 3: EQUIPMENT CHANGE QUEUE & HISTORY EXPORTS
+       ===================================================================== */
+    function getFilteredChanges() {
+        return changeQueue.filter(c => {
+            const st = c.status || 'Pending';
+            if (changeStatusFilter !== 'All' && st !== changeStatusFilter) return false;
+            return matchesSearchQuery([
+                c.woNumber, c.customerSite, c.siteKey, c.equipmentTag,
+                c.equipmentType, c.submittedBy, c.techNote, c.reviewedBy
+            ], changeSearch);
+        });
+    }
+
+    function renderChangesTab() {
+        const filtered = getFilteredChanges();
+
+        const statusBadge = (st) => {
+            if (st === 'Approved') return 'bg-emerald-100 text-emerald-800';
+            if (st === 'Rejected') return 'bg-rose-100 text-rose-800';
+            return 'bg-amber-100 text-amber-800';
+        };
+
+        return `
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                    <input id="chg-search" type="text" value="${esc(changeSearch)}"
+                        oninput="changeSearch=this.value; renderQueuesPage(); refocusInput('chg-search');"
+                        placeholder="Search site, unit, tech, WO #..."
+                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-64">
+                    <select onchange="changeStatusFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="Pending" ${changeStatusFilter === 'Pending' ? 'selected' : ''}>Pending Approval</option>
+                        <option value="Approved" ${changeStatusFilter === 'Approved' ? 'selected' : ''}>Approved History</option>
+                        <option value="Rejected" ${changeStatusFilter === 'Rejected' ? 'selected' : ''}>Rejected History</option>
+                        <option value="All" ${changeStatusFilter === 'All' ? 'selected' : ''}>All Change History</option>
+                    </select>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button onclick="exportChangeHistoryCsv()" class="px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 font-bold text-slate-700">
+                        <i class="fa-solid fa-file-csv mr-1.5 text-emerald-600"></i>Export CSV History
+                    </button>
+                    <button onclick="printChangeHistoryPdf()" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">
+                        <i class="fa-solid fa-file-pdf mr-1.5"></i>Print / PDF History
+                    </button>
+                </div>
+            </div>
+
+            ${filtered.length === 0 ? `
+                <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-500">
+                    <i class="fa-solid fa-code-pull-request text-3xl text-slate-300 mb-2"></i>
+                    <p class="text-sm font-extrabold text-slate-800">No Equipment Change Requests Found</p>
+                    <p class="mt-1">When a field tech submits an equipment update from an inspection, full unit details and highlighted old/new fields will appear here.</p>
+                </div>
+            ` : `
+                <div class="space-y-4">
+                    ${filtered.map(c => {
+                        const st = c.status || 'Pending';
+                        const oldV = c.oldValues || {};
+                        const newV = c.newValues || {};
+                        const changedCount = CHANGE_FIELDS.filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim()).length;
+
+                        return `
+                            <div class="bg-white rounded-2xl border ${st === 'Pending' ? 'border-blue-200' : 'border-slate-200'} shadow-sm overflow-hidden text-xs">
+                                <!-- Header -->
+                                <div class="p-4 sm:p-5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-start justify-between gap-3">
+                                    <div class="space-y-1">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${statusBadge(st)}">${esc(st)}</span>
+                                            <span class="font-mono text-sm font-extrabold text-slate-900">${esc(c.equipmentTag)}</span>
+                                            <span class="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 text-[10px] font-bold">${esc(c.equipmentType || 'Equipment')}</span>
+                                            <span class="text-[11px] font-bold text-slate-500">WO #${esc(c.woNumber || '—')}</span>
+                                            <span class="text-[11px] font-bold text-blue-700">${changedCount} field${changedCount === 1 ? '' : 's'} changed</span>
+                                        </div>
+                                        <div class="text-sm font-extrabold text-slate-900">${esc(c.customerSite || c.siteKey)}</div>
+                                        <div class="text-[11px] text-slate-500">
+                                            Submitted by <strong>${esc(c.submittedBy || 'Technician')}</strong> on ${esc(formatDate(c.submittedAt))}
+                                            ${c.reviewedBy ? ` • ${esc(st)} by <strong>${esc(c.reviewedBy)}</strong> on ${esc(formatDate(c.reviewedAt))}` : ''}
+                                        </div>
+                                    </div>
+
+                                    ${st === 'Pending' ? `
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <button onclick="approveEquipmentChange('${esc(c.id)}')" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-sm">
+                                                <i class="fa-solid fa-check mr-1.5"></i>Approve &amp; Update Unit
+                                            </button>
+                                            <button onclick="rejectEquipmentChange('${esc(c.id)}')" class="px-3.5 py-2 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold">
+                                                Reject
+                                            </button>
+                                        </div>
+                                    ` : ''}
+                                </div>
+
+                                <!-- Full Unit Info + Highlighted Old vs New Table -->
+                                <div class="p-4 sm:p-5 space-y-4">
+                                    ${c.techNote ? `
+                                        <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950">
+                                            <strong class="text-[10px] uppercase tracking-wider text-amber-800 mr-1.5">Tech Note:</strong>${esc(c.techNote)}
+                                        </div>
+                                    ` : ''}
+
+                                    <div class="grid grid-cols-1 ${c.dataPlatePhoto ? 'lg:grid-cols-12' : ''} gap-4 items-start">
+                                        <div class="${c.dataPlatePhoto ? 'lg:col-span-9' : ''} overflow-x-auto rounded-xl border border-slate-200">
+                                            <table class="w-full text-left">
+                                                <thead class="bg-slate-50 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500">
+                                                    <tr>
+                                                        <th class="px-3.5 py-2.5 w-36">Field</th>
+                                                        <th class="px-3.5 py-2.5">Current (Old) Entry</th>
+                                                        <th class="px-3.5 py-2.5">Proposed (New) Entry</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody class="divide-y divide-slate-100">
+                                                    ${CHANGE_FIELDS.map(([key, label]) => {
+                                                        const ov = String(oldV[key] || '').trim();
+                                                        const nv = String(newV[key] || '').trim();
+                                                        const isDiff = ov !== nv;
+                                                        return `
+                                                            <tr class="${isDiff ? 'bg-amber-50/40' : ''}">
+                                                                <td class="px-3.5 py-2 font-bold text-slate-700">
+                                                                    ${esc(label)}
+                                                                    ${isDiff ? '<span class="ml-1.5 inline-block w-2 h-2 rounded-full bg-amber-500" title="Changed"></span>' : ''}
+                                                                </td>
+                                                                <td class="px-3.5 py-2 font-mono ${isDiff ? 'bg-rose-50 text-rose-800 line-through font-bold' : 'text-slate-500'}">${esc(ov || '—')}</td>
+                                                                <td class="px-3.5 py-2 font-mono ${isDiff ? 'bg-emerald-50 text-emerald-900 font-extrabold' : 'text-slate-700'}">${esc(nv || '—')}</td>
+                                                            </tr>
+                                                        `;
+                                                    }).join('')}
+                                                </tbody>
+                                            </table>
+                                        </div>
+
+                                        ${c.dataPlatePhoto ? `
+                                            <div class="lg:col-span-3 space-y-1.5">
+                                                <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Submitted Data Plate Photo</div>
+                                                <button onclick="openChangePlatePhoto('${esc(c.id)}')" class="block w-full rounded-xl overflow-hidden border border-slate-200 hover:ring-2 hover:ring-blue-500 transition">
+                                                    <img src="${c.dataPlatePhoto}" alt="Data Plate" class="w-full h-40 object-cover">
+                                                </button>
+                                                <div class="text-[10px] text-slate-400 text-center">Click to enlarge</div>
+                                            </div>
+                                        ` : ''}
+                                    </div>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `}
+        `;
+    }
+
+    function openChangePlatePhoto(changeId) {
+        const c = changeQueue.find(x => x.id === changeId);
+        if (!c?.dataPlatePhoto) return;
+        viewFullPhoto(`${c.equipmentTag} — Submitted Data Plate`, c.dataPlatePhoto);
+    }
+
+    function safeDocId(str) {
+        return String(str || '').trim().replace(/[\/\\.#$\[\]\s]+/g, '_').slice(0, 120) || uid('doc');
+    }
+
+    async function approveEquipmentChange(changeId) {
+        const c = changeQueue.find(x => x.id === changeId);
+        if (!c) return;
+
+        const eqDocId = c.eqId || safeDocId(`${c.siteKey}__${c.equipmentTag}`);
+        const newV = c.newValues || {};
+        const updatePayload = {
+            siteKey: c.siteKey,
+            Equipment_ID: c.equipmentTag,
+            Manufacturer: newV.Manufacturer || '',
+            Model: newV.Model || '',
+            Serial: newV.Serial || '',
+            Location: newV.Location || '',
+            Filter_Size: newV.Filter_Size || '',
+            Filter_Qty: newV.Filter_Qty || '',
+            Belt_Size: newV.Belt_Size || '',
+            Belt_Qty: newV.Belt_Qty || '',
+            updatedAt: new Date().toISOString()
+        };
+        if (c.dataPlatePhoto) {
+            updatePayload.dataPlatePhoto = c.dataPlatePhoto;
+        }
+
+        try {
+            const batch = db.batch();
+            batch.set(db.collection('equipment').doc(eqDocId), updatePayload, { merge: true });
+            batch.update(db.collection('changeQueue').doc(changeId), {
+                status: 'Approved',
+                reviewedBy: window.currentUserProfile?.name || 'Office Admin',
+                reviewedAt: new Date().toISOString()
+            });
+            await batch.commit();
+            showToast(`Approved and updated ${c.equipmentTag} in Equipment roster.`, 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to approve change.', 'error');
+        }
+    }
+
+    async function rejectEquipmentChange(changeId) {
+        if (!confirm('Reject this equipment change request?')) return;
+        try {
+            await db.collection('changeQueue').doc(changeId).update({
+                status: 'Rejected',
+                reviewedBy: window.currentUserProfile?.name || 'Office Admin',
+                reviewedAt: new Date().toISOString()
+            });
+            showToast('Change request rejected.', 'info');
+        } catch (err) {
+            showToast(err.message || 'Failed to reject change.', 'error');
+        }
+    }
+
+    /* =====================================================================
+       EQUIPMENT CHANGE HISTORY: CSV & PDF EXPORTS
+       ===================================================================== */
+    function csvEscape(val) {
+        const s = String(val === null || val === undefined ? '' : val);
+        return `"${s.replace(/"/g, '""')}"`;
+    }
+
+    function exportChangeHistoryCsv() {
+        const list = getFilteredChanges();
+        if (!list.length) return showToast('No change history rows to export.', 'warning');
+
+        const headers = [
+            'Status', 'Submitted_Date', 'WO_Number', 'Site_Key', 'Customer_Site',
+            'Equipment_Tag', 'Equipment_Type', 'Submitted_By', 'Reviewed_By', 'Reviewed_Date',
+            'Changed_Fields_Summary', 'Tech_Note'
+        ];
+
+        const rows = list.map(c => {
+            const oldV = c.oldValues || {};
+            const newV = c.newValues || {};
+            const diffs = CHANGE_FIELDS
+                .filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim())
+                .map(([k, lbl]) => `${lbl}: "${oldV[k] || 'blank'}" -> "${newV[k] || 'blank'}"`)
+                .join(' | ');
+
+            return [
+                c.status || 'Pending',
+                c.submittedAt ? c.submittedAt.slice(0, 10) : '',
+                c.woNumber || '',
+                c.siteKey || '',
+                c.customerSite || '',
+                c.equipmentTag || '',
+                c.equipmentType || '',
+                c.submittedBy || '',
+                c.reviewedBy || '',
+                c.reviewedAt ? c.reviewedAt.slice(0, 10) : '',
+                diffs || 'Data plate / note only',
+                c.techNote || ''
+            ].map(csvEscape).join(',');
+        });
+
+        const csv = [headers.join(','), ...rows].join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `neas_equipment_change_history_${todayStr()}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast(`Exported ${list.length} change record(s) to CSV.`, 'success');
+    }
+
+    function printChangeHistoryPdf() {
+        const list = getFilteredChanges();
+        if (!list.length) return showToast('No change history rows to print.', 'warning');
+
+        const printEl = document.getElementById('print-container');
+        if (!printEl) return;
+
+        printEl.innerHTML = `
+            <div class="max-w-4xl mx-auto space-y-5 text-slate-900 text-xs">
+                <div class="flex items-center justify-between border-b-2 border-red-700 pb-4">
+                    <div class="flex items-center gap-3">
+                        ${getCompanyLogoSvg('w-12 h-12')}
+                        <div>
+                            <div class="text-lg font-extrabold">${esc(COMPANY_INFO.name)}</div>
+                            <div class="text-xs font-bold uppercase tracking-wider text-red-700">Equipment Change History Report</div>
+                        </div>
+                    </div>
+                    <div class="text-right text-slate-600">
+                        <div><strong>Filter:</strong> ${esc(changeStatusFilter)}</div>
+                        <div><strong>Generated:</strong> ${esc(formatDate(todayStr()))}</div>
+                        <div><strong>Records:</strong> ${list.length}</div>
+                    </div>
+                </div>
+
+                <table class="w-full text-left border border-slate-300">
+                    <thead class="bg-slate-100 text-[10px] uppercase">
+                        <tr>
+                            <th class="p-2 border border-slate-300">Date / Status</th>
+                            <th class="p-2 border border-slate-300">Site &amp; Unit</th>
+                            <th class="p-2 border border-slate-300">Old &rarr; New Changes</th>
+                            <th class="p-2 border border-slate-300">Tech / Reviewer</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${list.map(c => {
+                            const oldV = c.oldValues || {};
+                            const newV = c.newValues || {};
+                            const diffs = CHANGE_FIELDS.filter(([k]) => String(oldV[k] || '').trim() !== String(newV[k] || '').trim());
+                            return `
+                                <tr class="avoid-break align-top">
+                                    <td class="p-2 border border-slate-300 whitespace-nowrap">
+                                        <div class="font-bold">${esc(formatDate(c.submittedAt))}</div>
+                                        <div class="text-[10px] font-bold uppercase text-slate-600">${esc(c.status || 'Pending')}</div>
+                                    </td>
+                                    <td class="p-2 border border-slate-300">
+                                        <div class="font-bold">${esc(c.customerSite || c.siteKey)}</div>
+                                        <div class="font-mono font-bold text-slate-800">${esc(c.equipmentTag)} <span class="font-sans font-normal text-slate-500">(${esc(c.equipmentType || '')})</span></div>
+                                        <div class="text-[10px] text-slate-500">WO #${esc(c.woNumber || '—')}</div>
+                                    </td>
+                                    <td class="p-2 border border-slate-300">
+                                        ${diffs.length === 0 ? '<div class="text-slate-500">No field text changes</div>' : diffs.map(([k, lbl]) => `
+                                            <div class="mb-1">
+                                                <strong>${esc(lbl)}:</strong>
+                                                <span class="text-rose-700 line-through">${esc(oldV[k] || 'blank')}</span>
+                                                &rarr;
+                                                <span class="text-emerald-800 font-bold">${esc(newV[k] || 'blank')}</span>
+                                            </div>
+                                        `).join('')}
+                                        ${c.techNote ? `<div class="text-[11px] text-slate-600 italic mt-1">Note: ${esc(c.techNote)}</div>` : ''}
+                                    </td>
+                                    <td class="p-2 border border-slate-300 whitespace-nowrap">
+                                        <div><strong>Sub:</strong> ${esc(c.submittedBy || '—')}</div>
+                                        ${c.reviewedBy ? `<div><strong>Rev:</strong> ${esc(c.reviewedBy)}</div>` : ''}
+                                    </td>
+                                </tr>
+                            `;
+                        }).join('')}
+                    </tbody>
+                </table>
+            </div>
+        `;
+        window.print();
+    }
+</script>
+</body>
+</html>

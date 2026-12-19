@@ -28,6 +28,9 @@
     let eqStatusFilter = 'Active';
     let pendingDataPlatePhoto = '';
 
+    let editingUnitTaskEqId = null;
+    let editingUnitTasks = [];
+
     initPage({
         activePage: 'sites',
         title: 'Sites & Contracts',
@@ -240,6 +243,7 @@
                                 <div class="divide-y divide-slate-100">
                                     ${filteredUnits.map(eq => {
                                         const isDecomm = eq.Equipment_Status === 'Decommissioned';
+                                        const hasCustomTasks = Array.isArray(eq.customTasks);
                                         return `
                                             <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50">
                                                 <div class="flex items-start gap-3 min-w-0">
@@ -256,6 +260,7 @@
                                                         <div class="flex flex-wrap items-center gap-2">
                                                             <span class="font-mono font-extrabold text-slate-900">${esc(eq.Equipment_ID)}</span>
                                                             <span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 text-[10px] font-bold">${esc(eq.Equipment_Type)}</span>
+                                                            ${hasCustomTasks ? `<span class="px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 text-[10px] font-bold">Custom Tasks (${eq.customTasks.length})</span>` : ''}
                                                             ${isDecomm ? '<span class="px-2 py-0.5 rounded-md bg-slate-200 text-slate-600 text-[10px] font-bold">Decommissioned</span>' : ''}
                                                         </div>
                                                         <div class="text-slate-600 mt-0.5">
@@ -268,7 +273,10 @@
                                                         </div>
                                                     </div>
                                                 </div>
-                                                <div class="flex items-center gap-2 shrink-0 text-xs">
+                                                <div class="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+                                                    <button onclick="openUnitTasksModal('${esc(eq.id)}')" class="px-3 py-1.5 rounded-xl border border-purple-200 text-purple-700 hover:bg-purple-50 font-bold">
+                                                        <i class="fa-solid fa-list-check mr-1"></i>Tasks
+                                                    </button>
                                                     <button onclick="openEquipmentModal('${esc(eq.id)}')" class="px-3 py-1.5 rounded-xl border border-slate-300 hover:bg-white font-bold text-slate-700">Edit</button>
                                                     <button onclick="toggleEquipmentStatus('${esc(eq.id)}')" class="px-3 py-1.5 rounded-xl border ${isDecomm ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50' : 'border-amber-200 text-amber-700 hover:bg-amber-50'} font-bold">
                                                         ${isDecomm ? 'Reactivate' : 'Decommission'}
@@ -616,6 +624,195 @@
             showToast(`${eq.Equipment_ID} marked ${nextStatus}.`, 'info');
         } catch (err) {
             showToast(err.message || 'Failed to update equipment status.', 'error');
+        }
+    }
+
+    /* =====================================================================
+       PER-UNIT CUSTOM TASKING EDITOR
+       ===================================================================== */
+    function openUnitTasksModal(eqId) {
+        const eq = equipment.find(x => x.id === eqId);
+        if (!eq) return;
+
+        editingUnitTaskEqId = eqId;
+        const hasCustom = Array.isArray(eq.customTasks);
+        const source = hasCustom
+            ? eq.customTasks
+            : tasks
+                .filter(t => normalizeType(t.Equipment_Type) === normalizeType(eq.Equipment_Type))
+                .sort((a, b) =>
+                    String(a.Visit_Type || '').localeCompare(String(b.Visit_Type || '')) ||
+                    (parseInt(a.Task_Order, 10) || 999) - (parseInt(b.Task_Order, 10) || 999)
+                );
+
+        editingUnitTasks = source.map((t, idx) => ({
+            Visit_Type: t.Visit_Type || 'All',
+            Task_Order: parseInt(t.Task_Order, 10) || (idx + 1),
+            Task_Group_Mode: t.Task_Group_Mode || 'Combined_Checkbox',
+            Task_Description: t.Task_Description || '',
+            Reading_Label: t.Reading_Label || '',
+            Reading_Unit: t.Reading_Unit || '',
+            Requires_Photo_On_Fail: String(t.Requires_Photo_On_Fail || '').toLowerCase() === 'yes' ? 'Yes' : 'No'
+        }));
+
+        const footer = `
+            ${hasCustom ? `<button onclick="resetUnitTasksToDefault()" class="mr-auto px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold">Reset to Master Defaults</button>` : ''}
+            <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+            <button onclick="saveUnitTasks()" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold">Save Unit Tasks</button>
+        `;
+
+        openModal(`Unit Tasking — ${eq.Equipment_ID} (${eq.Equipment_Type})`, '', footer, 'max-w-4xl');
+        renderUnitTasksModalBody();
+    }
+
+    function renderUnitTasksModalBody() {
+        const bodyEl = document.getElementById('modal-body');
+        const eq = equipment.find(x => x.id === editingUnitTaskEqId);
+        if (!bodyEl || !eq) return;
+
+        const hasCustom = Array.isArray(eq.customTasks);
+        bodyEl.innerHTML = `
+            <div class="space-y-4 text-xs">
+                <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl ${hasCustom ? 'bg-purple-50 border border-purple-200 text-purple-900' : 'bg-slate-50 border border-slate-200 text-slate-700'}">
+                    <div>
+                        <strong>${hasCustom ? 'Using Custom Unit Tasks' : 'Using Master Task Matrix Defaults'}</strong>
+                        <span class="block text-[11px] opacity-80">${hasCustom ? 'Changes here override the Master Task Matrix for this unit only.' : 'Loaded from the Master Task Matrix. Saving will create custom tasking for this unit only.'}</span>
+                    </div>
+                    <button type="button" onclick="addUnitTaskRow()" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">
+                        <i class="fa-solid fa-plus mr-1"></i>Add Task
+                    </button>
+                </div>
+
+                ${editingUnitTasks.length === 0 ? `
+                    <div class="p-8 text-center text-slate-500 border border-dashed border-slate-300 rounded-xl">
+                        No tasks listed for this unit. Click <strong>Add Task</strong> to create one.
+                    </div>
+                ` : `
+                    <div class="space-y-3">
+                        ${editingUnitTasks.map((t, idx) => `
+                            <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+                                <div class="grid grid-cols-12 gap-2 items-center">
+                                    <div class="col-span-4 sm:col-span-3">
+                                        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Visit Type *</label>
+                                        <input type="text" value="${esc(t.Visit_Type)}" oninput="updateUnitTaskField(${idx}, 'Visit_Type', this.value)" placeholder="Cooling / Heating / All" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white font-semibold">
+                                    </div>
+                                    <div class="col-span-3 sm:col-span-2">
+                                        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Order</label>
+                                        <input type="number" value="${esc(t.Task_Order)}" oninput="updateUnitTaskField(${idx}, 'Task_Order', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white font-mono">
+                                    </div>
+                                    <div class="col-span-4 sm:col-span-6">
+                                        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Group Mode</label>
+                                        <select onchange="updateUnitTaskField(${idx}, 'Task_Group_Mode', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
+                                            <option value="Combined_Checkbox" ${t.Task_Group_Mode === 'Combined_Checkbox' ? 'selected' : ''}>Combined_Checkbox</option>
+                                            <option value="Individual_Checkbox" ${t.Task_Group_Mode === 'Individual_Checkbox' ? 'selected' : ''}>Individual_Checkbox</option>
+                                            <option value="Individual_Reading" ${t.Task_Group_Mode === 'Individual_Reading' ? 'selected' : ''}>Individual_Reading</option>
+                                            <option value="Combustion_Analysis" ${t.Task_Group_Mode === 'Combustion_Analysis' ? 'selected' : ''}>Combustion_Analysis</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-span-1 flex justify-end pt-4">
+                                        <button type="button" onclick="deleteUnitTaskRow(${idx})" title="Delete Task" class="p-2 rounded-lg text-rose-600 hover:bg-rose-100">
+                                            <i class="fa-solid fa-trash-can"></i>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Task Description *</label>
+                                    <input type="text" value="${esc(t.Task_Description)}" oninput="updateUnitTaskField(${idx}, 'Task_Description', this.value)" placeholder="Enter inspection task..." class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
+                                </div>
+
+                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                                    <div>
+                                        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Reading Label (Optional)</label>
+                                        <input type="text" value="${esc(t.Reading_Label)}" oninput="updateUnitTaskField(${idx}, 'Reading_Label', this.value)" placeholder="e.g., Delta T" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
+                                    </div>
+                                    <div>
+                                        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Reading Unit (Optional)</label>
+                                        <input type="text" value="${esc(t.Reading_Unit)}" oninput="updateUnitTaskField(${idx}, 'Reading_Unit', this.value)" placeholder="e.g., °F, Amps" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
+                                    </div>
+                                    <div class="pt-4">
+                                        <label class="inline-flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
+                                            <input type="checkbox" ${t.Requires_Photo_On_Fail === 'Yes' ? 'checked' : ''} onchange="updateUnitTaskField(${idx}, 'Requires_Photo_On_Fail', this.checked ? 'Yes' : 'No')" class="rounded text-red-600">
+                                            <span>Photo required on Fail</span>
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                `}
+            </div>
+        `;
+    }
+
+    function addUnitTaskRow() {
+        editingUnitTasks.push({
+            Visit_Type: 'Cooling',
+            Task_Order: editingUnitTasks.length + 1,
+            Task_Group_Mode: 'Combined_Checkbox',
+            Task_Description: '',
+            Reading_Label: '',
+            Reading_Unit: '',
+            Requires_Photo_On_Fail: 'No'
+        });
+        renderUnitTasksModalBody();
+    }
+
+    function updateUnitTaskField(idx, field, val) {
+        if (!editingUnitTasks[idx]) return;
+        editingUnitTasks[idx][field] = val;
+    }
+
+    function deleteUnitTaskRow(idx) {
+        editingUnitTasks.splice(idx, 1);
+        renderUnitTasksModalBody();
+    }
+
+    async function saveUnitTasks() {
+        const eq = equipment.find(x => x.id === editingUnitTaskEqId);
+        if (!eq) return;
+
+        const cleaned = editingUnitTasks.map((t, idx) => ({
+            Equipment_Type: eq.Equipment_Type || '',
+            Visit_Type: String(t.Visit_Type || '').trim(),
+            Task_Order: parseInt(t.Task_Order, 10) || (idx + 1),
+            Task_Group_Mode: t.Task_Group_Mode || 'Combined_Checkbox',
+            Task_Description: String(t.Task_Description || '').trim(),
+            Reading_Label: String(t.Reading_Label || '').trim(),
+            Reading_Unit: String(t.Reading_Unit || '').trim(),
+            Requires_Photo_On_Fail: t.Requires_Photo_On_Fail === 'Yes' ? 'Yes' : 'No'
+        }));
+
+        if (cleaned.some(t => !t.Visit_Type || !t.Task_Description)) {
+            return showToast('Every task must have a Visit Type and Task Description.', 'error');
+        }
+
+        try {
+            await db.collection('equipment').doc(editingUnitTaskEqId).update({
+                customTasks: cleaned,
+                updatedAt: new Date().toISOString()
+            });
+            closeModal();
+            showToast(`Saved ${cleaned.length} custom task(s) for ${eq.Equipment_ID}.`, 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to save unit tasks.', 'error');
+        }
+    }
+
+    async function resetUnitTasksToDefault() {
+        const eq = equipment.find(x => x.id === editingUnitTaskEqId);
+        if (!eq) return;
+        if (!confirm(`Reset ${eq.Equipment_ID} back to the Master Task Matrix defaults?`)) return;
+
+        try {
+            await db.collection('equipment').doc(editingUnitTaskEqId).update({
+                customTasks: firebase.firestore.FieldValue.delete(),
+                updatedAt: new Date().toISOString()
+            });
+            closeModal();
+            showToast(`${eq.Equipment_ID} reset to Master Task Matrix defaults.`, 'info');
+        } catch (err) {
+            showToast(err.message || 'Failed to reset unit tasks.', 'error');
         }
     }
 </script>

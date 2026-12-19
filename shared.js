@@ -156,7 +156,7 @@ function isAdmin() {
 /* =========================================================================
    TOASTS & MODALS
    ========================================================================= */
-function showToast(message, type = 'info') {
+function showToast(message, type = 'info', duration = 3800) {
     let container = document.getElementById('toast-container');
     if (!container) {
         container = document.createElement('div');
@@ -187,7 +187,7 @@ function showToast(message, type = 'info') {
         el.style.opacity = '0';
         el.style.transform = 'translateY(-6px)';
         setTimeout(() => el.remove(), 280);
-    }, 3400);
+    }, duration);
 }
 
 function openModal(title, bodyHtml, footerHtml = '', maxWidthCls = 'max-w-2xl') {
@@ -269,6 +269,16 @@ function buildSidebarLinksHtml(activePage, admin) {
                 <i class="fa-solid fa-code-pull-request w-4 text-center"></i>
                 <span>Change Queue</span>
                 ${badgeSpan('nav-badge-changes', 'bg-sky-400 text-slate-950')}
+            </a>`,
+            `<a href="queues.html#parts" class="${linkCls('parts')}">
+                <i class="fa-solid fa-gears w-4 text-center"></i>
+                <span>Parts Queue</span>
+                ${badgeSpan('nav-badge-parts', 'bg-indigo-400 text-slate-950')}
+            </a>`,
+            `<a href="queues.html#worequests" class="${linkCls('worequests')}">
+                <i class="fa-solid fa-file-circle-plus w-4 text-center"></i>
+                <span>WO Requests</span>
+                ${badgeSpan('nav-badge-worequests', 'bg-amber-400 text-slate-950')}
             </a>`
         );
     }
@@ -365,6 +375,26 @@ function subscribeSidebarBadges() {
                 .map(d => d.data())
                 .filter(c => (c.status || 'Pending') === 'Pending').length;
             setSidebarBadge('nav-badge-changes', pendingCount);
+        }, (err) => console.error(err));
+
+        db.collection('partsRequests').onSnapshot((snap) => {
+            const openCount = snap.docs
+                .map(d => d.data())
+                .filter(p => {
+                    const st = p.status || 'Pending';
+                    return st !== 'Received / Complete' && st !== 'Cancelled';
+                }).length;
+            setSidebarBadge('nav-badge-parts', openCount);
+        }, (err) => console.error(err));
+
+        db.collection('woRequests').onSnapshot((snap) => {
+            const openCount = snap.docs
+                .map(d => d.data())
+                .filter(r => {
+                    const st = r.status || 'Pending';
+                    return st !== 'WO Created' && st !== 'Completed' && st !== 'Cancelled';
+                }).length;
+            setSidebarBadge('nav-badge-worequests', openCount);
         }, (err) => console.error(err));
     }
 }

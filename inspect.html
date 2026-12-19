@@ -84,8 +84,12 @@
         if (!item) return 'standard';
         const mode = item.Task_Group_Mode || 'Combined_Checkbox';
         const desc = String(item.Task_Description || '');
+        const subTasks = Array.isArray(item.subTasks) ? item.subTasks : [];
 
-        if (mode === 'Combined_Checkbox' && Array.isArray(item.subTasks) && item.subTasks.length > 0) {
+        if (/customer\s+review/i.test(desc) || (subTasks.length === 1 && /customer\s+review/i.test(subTasks[0]))) {
+            return 'customerReview';
+        }
+        if (mode === 'Combined_Checkbox' && subTasks.length > 0) {
             return 'combined';
         }
         if (mode === 'Combustion_Analysis' || /combustion/i.test(desc)) return 'combustion';
@@ -215,6 +219,8 @@
         if (!main || !localUnit || !currentWo) return;
 
         const eq = currentEquipment || {};
+        const eqLoc = eq.Equipment_Location || eq.Location || '';
+        const areaServed = eq.Area_Served || '';
         const woUnits = getSortedWoUnits();
         const filtersText = [
             formatPair(eq.Filter_1_Size_Type || eq.Filter_Size, eq.Filter_1_Qty || eq.Filter_Qty),
@@ -272,8 +278,14 @@
                             </div>
                             <p class="text-xs font-bold text-slate-600">${esc(currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey)}</p>
                             <p class="text-[11px] text-slate-500">
-                                ${[eq.Manufacturer, eq.Model ? `Model: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : '', eq.Location ? `Loc: ${eq.Location}` : ''].filter(Boolean).map(esc).join(' • ') || 'No nameplate specs recorded'}
+                                ${[eq.Manufacturer, eq.Model ? `Model: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : ''].filter(Boolean).map(esc).join(' • ') || 'No nameplate specs recorded'}
                             </p>
+                            ${(eqLoc || areaServed) ? `
+                                <div class="flex flex-wrap gap-x-4 gap-y-1 pt-0.5 text-xs text-slate-700">
+                                    ${eqLoc ? `<span><i class="fa-solid fa-location-dot text-red-500 mr-1"></i><strong>Location:</strong> ${esc(eqLoc)}</span>` : ''}
+                                    ${areaServed ? `<span><i class="fa-solid fa-building-user text-blue-600 mr-1"></i><strong>Area Served:</strong> ${esc(areaServed)}</span>` : ''}
+                                </div>
+                            ` : ''}
                         </div>
                     </div>
 
@@ -371,6 +383,15 @@
         `;
     }
 
+    function renderCompleteOnlyButton(idx, status) {
+        const isComplete = status === 'Complete';
+        return `
+            <button type="button" onclick="setTaskStatus(${idx}, 'Complete')" class="px-4 py-2 rounded-xl text-xs font-extrabold transition border shrink-0 ${isComplete ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm' : 'bg-white border-slate-300 text-slate-700 hover:bg-emerald-50 hover:border-emerald-300'}">
+                <i class="fa-solid ${isComplete ? 'fa-circle-check' : 'fa-regular fa-circle'} mr-1.5"></i>Complete
+            </button>
+        `;
+    }
+
     function renderNaOnlyButton(idx, status) {
         const isNa = status === 'N/A';
         return `
@@ -419,7 +440,7 @@
         const errMsg = validationErrors.get(item.id) || '';
         const borderCls = errMsg
             ? 'border-rose-400 ring-2 ring-rose-200'
-            : (item.status === 'Fail' ? 'border-rose-200' : (item.status === 'Pass' ? 'border-emerald-200' : 'border-slate-200'));
+            : (item.status === 'Fail' ? 'border-rose-200' : (item.status === 'Pass' || item.status === 'Complete' ? 'border-emerald-200' : 'border-slate-200'));
 
         const showOilBadge = Boolean(item.isOil && !/\boil\b/i.test(item.Task_Description || ''));
         const isNa = item.status === 'N/A';
@@ -427,13 +448,23 @@
         const photoReqOnFail = String(item.Requires_Photo_On_Fail || '').toLowerCase() === 'yes';
 
         let statusControl = renderPassFailNaButtons(idx, item.status);
-        if (type === 'fuel' || type === 'controls') {
+        if (type === 'customerReview') {
+            statusControl = renderCompleteOnlyButton(idx, item.status);
+        } else if (type === 'fuel' || type === 'controls') {
             statusControl = renderNaOnlyButton(idx, item.status);
         }
 
         let bodyHtml = '';
 
-        if (type === 'combined') {
+        if (type === 'customerReview') {
+            if (Array.isArray(item.subTasks) && item.subTasks.length > 0) {
+                bodyHtml = `
+                    <ul class="list-disc pl-5 space-y-1 text-slate-700 text-xs">
+                        ${item.subTasks.map(st => `<li>${esc(st)}</li>`).join('')}
+                    </ul>
+                `;
+            }
+        } else if (type === 'combined') {
             bodyHtml = `
                 <ul class="list-disc pl-5 space-y-1 text-slate-700 text-xs">
                     ${(item.subTasks || []).map(st => `<li>${esc(st)}</li>`).join('')}
@@ -672,7 +703,7 @@
         const requirePhoto = (type === 'combustion' && (item.status === 'Pass' || item.status === 'Fail'))
             || (isFail && photoReqOnFail);
 
-        const showPhotoUploader = (type !== 'fuel' && type !== 'controls');
+        const showPhotoUploader = (type !== 'fuel' && type !== 'controls' && type !== 'customerReview');
 
         return `
             <div id="task-card-${esc(item.id)}" class="bg-white rounded-2xl border ${borderCls} shadow-sm p-4 sm:p-5 space-y-3 text-xs transition">
@@ -922,6 +953,13 @@
             const type = getTaskCardType(item);
             const st = item.status || '';
 
+            if (type === 'customerReview') {
+                if (st !== 'Complete') {
+                    errors.set(item.id, 'Mark Complete before finishing this unit.');
+                }
+                return;
+            }
+
             if (type === 'fuel') {
                 if (st === 'N/A') return;
                 const sel = item.fuelTypes || [];
@@ -1125,8 +1163,12 @@
                     <input id="rc-serial" type="text" value="${esc(eq.Serial || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
                 </div>
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Location</label>
-                    <input id="rc-location" type="text" value="${esc(eq.Location || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <label class="block font-bold text-slate-700 mb-1">Equipment Location</label>
+                    <input id="rc-location" type="text" value="${esc(eq.Equipment_Location || eq.Location || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div class="sm:col-span-2">
+                    <label class="block font-bold text-slate-700 mb-1">Area Served</label>
+                    <input id="rc-area-served" type="text" value="${esc(eq.Area_Served || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Filter Size</label>
@@ -1184,7 +1226,8 @@
             Manufacturer: eq.Manufacturer || '',
             Model: eq.Model || '',
             Serial: eq.Serial || '',
-            Location: eq.Location || '',
+            Location: eq.Equipment_Location || eq.Location || '',
+            Area_Served: eq.Area_Served || '',
             Filter_Size: eq.Filter_1_Size_Type || eq.Filter_Size || '',
             Filter_Qty: eq.Filter_1_Qty || eq.Filter_Qty || '',
             Belt_Size: eq.Belt_1_Size || eq.Belt_Size || '',
@@ -1195,6 +1238,7 @@
             Model: document.getElementById('rc-model').value.trim(),
             Serial: document.getElementById('rc-serial').value.trim(),
             Location: document.getElementById('rc-location').value.trim(),
+            Area_Served: document.getElementById('rc-area-served').value.trim(),
             Filter_Size: document.getElementById('rc-fsize').value.trim(),
             Filter_Qty: document.getElementById('rc-fqty').value.trim(),
             Belt_Size: document.getElementById('rc-bsize').value.trim(),

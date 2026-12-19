@@ -692,28 +692,38 @@ function getTaskCardType(item) {
             `;
         } else if (type === 'combustion') {
             const r = item.readings || {};
+            const hasManualReadings = Boolean(r.o2 || r.co2 || r.co || r.stackTemp || r.efficiency);
+            const showManual = item.showManualCombustion !== undefined ? item.showManualCombustion : hasManualReadings;
             bodyHtml = `
-                <div class="${isNa ? 'opacity-50 pointer-events-none' : ''} grid grid-cols-2 sm:grid-cols-5 gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                    <div>
-                        <label class="block text-[11px] font-bold text-slate-600 mb-1">O₂ (%)</label>
-                        <input type="text" inputmode="decimal" value="${esc(r.o2 || '')}" oninput="updateCombustionField(${idx}, 'o2', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-bold text-slate-600 mb-1">CO₂ (%)</label>
-                        <input type="text" inputmode="decimal" value="${esc(r.co2 || '')}" oninput="updateCombustionField(${idx}, 'co2', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-bold text-slate-600 mb-1">CO (ppm)</label>
-                        <input type="text" inputmode="decimal" value="${esc(r.co || '')}" oninput="updateCombustionField(${idx}, 'co', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-bold text-slate-600 mb-1">Stack Temp (°F)</label>
-                        <input type="text" inputmode="decimal" value="${esc(r.stackTemp || '')}" oninput="updateCombustionField(${idx}, 'stackTemp', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-bold text-slate-600 mb-1">Efficiency (%)</label>
-                        <input type="text" inputmode="decimal" value="${esc(r.efficiency || '')}" oninput="updateCombustionField(${idx}, 'efficiency', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
-                    </div>
+                <div class="${isNa ? 'opacity-50 pointer-events-none' : ''} space-y-2.5 text-xs">
+                    <button type="button" onclick="toggleCombustionManual(${idx})" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-[11px] transition">
+                        <i class="fa-solid ${showManual ? 'fa-chevron-up' : 'fa-keyboard'}"></i>
+                        <span>${showManual ? 'Hide Manual Readings' : 'Enter Readings Manually (Optional)'}</span>
+                    </button>
+                    ${showManual ? `
+                        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">O₂ (%)</label>
+                                <input type="text" inputmode="decimal" value="${esc(r.o2 || '')}" oninput="updateCombustionField(${idx}, 'o2', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">CO₂ (%)</label>
+                                <input type="text" inputmode="decimal" value="${esc(r.co2 || '')}" oninput="updateCombustionField(${idx}, 'co2', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">CO (ppm)</label>
+                                <input type="text" inputmode="decimal" value="${esc(r.co || '')}" oninput="updateCombustionField(${idx}, 'co', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">Stack Temp (°F)</label>
+                                <input type="text" inputmode="decimal" value="${esc(r.stackTemp || '')}" oninput="updateCombustionField(${idx}, 'stackTemp', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">Efficiency (%)</label>
+                                <input type="text" inputmode="decimal" value="${esc(r.efficiency || '')}" oninput="updateCombustionField(${idx}, 'efficiency', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
+                            </div>
+                        </div>
+                    ` : ''}
                 </div>
             `;
         } else if (item.Task_Group_Mode === 'Individual_Reading' || item.Reading_Label) {
@@ -881,6 +891,16 @@ function getTaskCardType(item) {
         clearItemError(idx);
         markDirty();
         if (rerender) renderInspectPage();
+    }
+
+   function toggleCombustionManual(idx) {
+        const item = localUnit.checklist[idx];
+        if (!item) return;
+        const r = item.readings || {};
+        const hasManual = Boolean(r.o2 || r.co2 || r.co || r.stackTemp || r.efficiency);
+        const currentlyOpen = item.showManualCombustion !== undefined ? item.showManualCombustion : hasManual;
+        item.showManualCombustion = !currentlyOpen;
+        renderInspectPage();
     }
 
     function updateCombustionField(idx, field, val) {

@@ -20,6 +20,9 @@
     let sites = [];
     let equipment = [];
     let tasks = [];
+    let currentSiteMaps = [];
+    let unsubscribeSiteMaps = null;
+    let loadedMapsSiteKey = null;
 
     let selectedSiteKey = null;
     let siteSearch = '';
@@ -49,6 +52,26 @@
         return site?.siteKey || site?.id || '';
     }
 
+    function syncSiteMapsSubscription() {
+        if (selectedSiteKey === loadedMapsSiteKey) return;
+        if (unsubscribeSiteMaps) {
+            unsubscribeSiteMaps();
+            unsubscribeSiteMaps = null;
+        }
+        loadedMapsSiteKey = selectedSiteKey;
+        currentSiteMaps = [];
+
+        if (!selectedSiteKey) return;
+        unsubscribeSiteMaps = db.collection('siteMaps')
+            .where('siteKey', '==', selectedSiteKey)
+            .onSnapshot((snap) => {
+                currentSiteMaps = snap.docs
+                    .map(d => ({ id: d.id, ...d.data() }))
+                    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+                renderSitesPage();
+            }, (err) => console.error(err));
+    }
+
     function subscribeToSiteData() {
         db.collection('sites').onSnapshot((snap) => {
             sites = snap.docs.map(d => ({ id: d.id, ...d.data() }))
@@ -62,6 +85,7 @@
             } else if (sites.length === 0) {
                 selectedSiteKey = null;
             }
+            syncSiteMapsSubscription();
             renderSitesPage();
         }, (err) => {
             console.error(err);
@@ -89,7 +113,15 @@
     function selectSite(siteKey) {
         selectedSiteKey = siteKey;
         eqSearch = '';
+        syncSiteMapsSubscription();
         renderSitesPage();
+    }
+
+    function formatPair(size, qty) {
+        const s = String(size || '').trim();
+        if (!s) return '';
+        const q = String(qty || '').trim();
+        return q ? `${s} (x${q})` : s;
     }
 
     function renderSitesPage() {
@@ -115,7 +147,10 @@
             if (eqStatusFilter !== 'All' && st !== eqStatusFilter) return false;
             return matchesSearchQuery([
                 e.Equipment_ID, e.Equipment_Type, e.Manufacturer, e.Model,
-                e.Serial, e.Location, e.Filter_Size, e.Belt_Size
+                e.Serial, e.Location,
+                e.Filter_1_Size_Type, e.Filter_2_Size_Type, e.Filter_Size,
+                e.Belt_1_Size, e.Belt_2_Size, e.Belt_Size,
+                e.Refrigerant_Type, e.Fuel_Source, e.Additional_Materials_Required
             ], eqSearch);
         });
 
@@ -211,6 +246,39 @@
                                     <span class="font-semibold text-slate-800">${esc(selectedSite.Contact_Phone || '—')}${selectedSite.Contact_Email ? `<br><span class="text-slate-500 font-normal">${esc(selectedSite.Contact_Email)}</span>` : ''}</span>
                                 </div>
                             </div>
+
+                            <div class="pt-3 border-t border-slate-100 space-y-2.5 text-xs">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                        <i class="fa-solid fa-map mr-1 text-blue-600"></i>Site Maps (${currentSiteMaps.length})
+                                    </span>
+                                    <label class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer transition">
+                                        <i class="fa-solid fa-upload mr-1.5"></i>Upload Map (PDF / JPG)
+                                        <input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" class="hidden" onchange="handleSiteMapUpload(event)">
+                                    </label>
+                                </div>
+
+                                ${currentSiteMaps.length === 0 ? `
+                                    <p class="text-[11px] text-slate-400">No site maps uploaded for this location yet.</p>
+                                ` : `
+                                    <div class="flex flex-wrap gap-2">
+                                        ${currentSiteMaps.map(m => {
+                                            const isPdf = m.fileType === 'application/pdf';
+                                            return `
+                                                <div class="inline-flex items-center gap-2 pl-3 pr-1.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50">
+                                                    <i class="fa-solid ${isPdf ? 'fa-file-pdf text-rose-600' : 'fa-image text-blue-600'}"></i>
+                                                    <button onclick="openSiteMap('${esc(m.id)}')" class="font-bold text-slate-800 hover:text-blue-600 hover:underline max-w-[200px] truncate" title="${esc(m.name)}">
+                                                        ${esc(m.name)}
+                                                    </button>
+                                                    <button onclick="deleteSiteMap('${esc(m.id)}')" title="Delete Map" class="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50">
+                                                        <i class="fa-solid fa-xmark"></i>
+                                                    </button>
+                                                </div>
+                                            `;
+                                        }).join('')}
+                                    </div>
+                                `}
+                            </div>
                         </div>
 
                         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -244,6 +312,15 @@
                                     ${filteredUnits.map(eq => {
                                         const isDecomm = eq.Equipment_Status === 'Decommissioned';
                                         const hasCustomTasks = Array.isArray(eq.customTasks);
+                                        const filtersSummary = [
+                                            formatPair(eq.Filter_1_Size_Type || eq.Filter_Size, eq.Filter_1_Qty || eq.Filter_Qty),
+                                            formatPair(eq.Filter_2_Size_Type, eq.Filter_2_Qty)
+                                        ].filter(Boolean).join(', ');
+                                        const beltsSummary = [
+                                            formatPair(eq.Belt_1_Size || eq.Belt_Size, eq.Belt_1_Qty || eq.Belt_Qty),
+                                            formatPair(eq.Belt_2_Size, eq.Belt_2_Qty)
+                                        ].filter(Boolean).join(', ');
+
                                         return `
                                             <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50">
                                                 <div class="flex items-start gap-3 min-w-0">
@@ -268,8 +345,11 @@
                                                         </div>
                                                         <div class="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5">
                                                             ${eq.Location ? `<span><i class="fa-solid fa-location-dot mr-1 text-slate-400"></i>${esc(eq.Location)}</span>` : ''}
-                                                            ${eq.Filter_Size ? `<span><i class="fa-solid fa-filter mr-1 text-slate-400"></i>Filters: ${esc(eq.Filter_Size)}${eq.Filter_Qty ? ` (x${esc(eq.Filter_Qty)})` : ''}</span>` : ''}
-                                                            ${eq.Belt_Size ? `<span><i class="fa-solid fa-circle-notch mr-1 text-slate-400"></i>Belts: ${esc(eq.Belt_Size)}${eq.Belt_Qty ? ` (x${esc(eq.Belt_Qty)})` : ''}</span>` : ''}
+                                                            ${filtersSummary ? `<span><i class="fa-solid fa-filter mr-1 text-slate-400"></i>Filters: ${esc(filtersSummary)}</span>` : ''}
+                                                            ${beltsSummary ? `<span><i class="fa-solid fa-circle-notch mr-1 text-slate-400"></i>Belts: ${esc(beltsSummary)}</span>` : ''}
+                                                            ${eq.Refrigerant_Type ? `<span><i class="fa-solid fa-snowflake mr-1 text-slate-400"></i>Ref: ${esc(eq.Refrigerant_Type)}</span>` : ''}
+                                                            ${eq.Fuel_Source ? `<span><i class="fa-solid fa-fire mr-1 text-slate-400"></i>Fuel: ${esc(eq.Fuel_Source)}</span>` : ''}
+                                                            ${eq.Additional_Materials_Required ? `<span><i class="fa-solid fa-toolbox mr-1 text-slate-400"></i>Materials: ${esc(eq.Additional_Materials_Required)}</span>` : ''}
                                                         </div>
                                                     </div>
                                                 </div>
@@ -300,6 +380,116 @@
             el.focus();
             const len = el.value.length;
             el.setSelectionRange(len, len);
+        }
+    }
+
+    /* =====================================================================
+       SITE MAPS UPLOAD, VIEW & DELETE
+       ===================================================================== */
+    function readFileAsDataUrl(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => resolve(e.target.result);
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+        });
+    }
+
+    function dataUrlToBlob(dataUrl) {
+        const parts = String(dataUrl || '').split(',');
+        const mime = (parts[0].match(/:(.*?);/) || [])[1] || 'application/octet-stream';
+        const bin = atob(parts[1] || '');
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Blob([bytes], { type: mime });
+    }
+
+    async function handleSiteMapUpload(event) {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file || !selectedSiteKey) return;
+
+        const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+        const isImage = file.type.startsWith('image/');
+
+        if (!isPdf && !isImage) {
+            return showToast('Please upload a PDF or JPEG/PNG image file.', 'error');
+        }
+
+        try {
+            showToast(`Uploading ${file.name}...`, 'info');
+            let dataUrl = '';
+            let fileType = isPdf ? 'application/pdf' : 'image/jpeg';
+
+            if (isPdf) {
+                dataUrl = await readFileAsDataUrl(file);
+                if (dataUrl.length > 950000) {
+                    return showToast('PDF is too large for Firestore (max ~700 KB). Compress the PDF or upload it as a JPEG.', 'error');
+                }
+            } else {
+                dataUrl = await compressImageToDataUrl(file, 1600, 0.80);
+                if (dataUrl.length > 950000) {
+                    dataUrl = await compressImageToDataUrl(file, 1200, 0.68);
+                }
+                if (dataUrl.length > 950000) {
+                    return showToast('Image is still too large after compression. Please use a smaller file.', 'error');
+                }
+            }
+
+            await db.collection('siteMaps').add({
+                siteKey: selectedSiteKey,
+                name: file.name,
+                fileType,
+                dataUrl,
+                uploadedBy: window.currentUserProfile?.name || 'Office Admin',
+                uploadedAt: new Date().toISOString()
+            });
+            showToast(`Site map "${file.name}" uploaded.`, 'success');
+        } catch (err) {
+            console.error(err);
+            showToast(err.message || 'Failed to upload site map.', 'error');
+        }
+    }
+
+    function openSiteMap(mapId) {
+        const m = currentSiteMaps.find(x => x.id === mapId);
+        if (!m || !m.dataUrl) return;
+
+        const blob = dataUrlToBlob(m.dataUrl);
+        const blobUrl = URL.createObjectURL(blob);
+
+        if (m.fileType === 'application/pdf') {
+            const win = window.open(blobUrl, '_blank', 'noopener');
+            if (!win) {
+                openModal(
+                    m.name,
+                    `<p class="text-xs text-slate-600 mb-3">Pop-up blocked. Click below to open the PDF site map:</p>
+                     <a href="${blobUrl}" target="_blank" rel="noopener" class="inline-block px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold">Open PDF in New Tab</a>`,
+                    `<button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>`,
+                    'max-w-md'
+                );
+            }
+            return;
+        }
+
+        openModal(
+            m.name,
+            `<img src="${m.dataUrl}" alt="${esc(m.name)}" class="w-full rounded-xl border border-slate-200">`,
+            `<a href="${blobUrl}" target="_blank" rel="noopener" class="px-4 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700"><i class="fa-solid fa-up-right-from-square mr-1.5"></i>Open Full Size</a>
+             <button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>`,
+            'max-w-4xl'
+        );
+    }
+
+    async function deleteSiteMap(mapId) {
+        const m = currentSiteMaps.find(x => x.id === mapId);
+        if (!m) return;
+        if (!confirm(`Delete site map "${m.name}"?`)) return;
+        try {
+            await db.collection('siteMaps').doc(mapId).delete();
+            showToast('Site map deleted.', 'info');
+        } catch (err) {
+            showToast(err.message || 'Failed to delete site map.', 'error');
         }
     }
 
@@ -399,6 +589,7 @@
         try {
             await db.collection('sites').doc(docId).set(data, { merge: true });
             selectedSiteKey = siteKey;
+            syncSiteMapsSubscription();
             closeModal();
             showToast(`Site ${custName} — ${siteName} saved.`, 'success');
         } catch (err) {
@@ -474,20 +665,48 @@
                     <input id="eq-location" type="text" value="${esc(eq?.Location || '')}" placeholder="e.g., Main Roof, Mech Room" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Filter Size</label>
-                    <input id="eq-filter-size" type="text" value="${esc(eq?.Filter_Size || '')}" placeholder="e.g., 20x25x2" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <label class="block font-bold text-slate-700 mb-1">Filter 1 Size / Type</label>
+                    <input id="eq-f1-size" type="text" value="${esc(eq?.Filter_1_Size_Type || eq?.Filter_Size || '')}" placeholder="e.g., 20x25x2 MERV 8" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Filter Qty</label>
-                    <input id="eq-filter-qty" type="text" value="${esc(eq?.Filter_Qty || '')}" placeholder="e.g., 4" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <label class="block font-bold text-slate-700 mb-1">Filter 1 Qty</label>
+                    <input id="eq-f1-qty" type="text" value="${esc(eq?.Filter_1_Qty || eq?.Filter_Qty || '')}" placeholder="e.g., 4" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Belt Size</label>
-                    <input id="eq-belt-size" type="text" value="${esc(eq?.Belt_Size || '')}" placeholder="e.g., A48" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <label class="block font-bold text-slate-700 mb-1">Filter 2 Size / Type</label>
+                    <input id="eq-f2-size" type="text" value="${esc(eq?.Filter_2_Size_Type || '')}" placeholder="Optional second filter" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Belt Qty</label>
-                    <input id="eq-belt-qty" type="text" value="${esc(eq?.Belt_Qty || '')}" placeholder="e.g., 1" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <label class="block font-bold text-slate-700 mb-1">Filter 2 Qty</label>
+                    <input id="eq-f2-qty" type="text" value="${esc(eq?.Filter_2_Qty || '')}" placeholder="e.g., 2" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Belt 1 Size</label>
+                    <input id="eq-b1-size" type="text" value="${esc(eq?.Belt_1_Size || eq?.Belt_Size || '')}" placeholder="e.g., A48" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Belt 1 Qty</label>
+                    <input id="eq-b1-qty" type="text" value="${esc(eq?.Belt_1_Qty || eq?.Belt_Qty || '')}" placeholder="e.g., 1" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Belt 2 Size</label>
+                    <input id="eq-b2-size" type="text" value="${esc(eq?.Belt_2_Size || '')}" placeholder="Optional second belt" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Belt 2 Qty</label>
+                    <input id="eq-b2-qty" type="text" value="${esc(eq?.Belt_2_Qty || '')}" placeholder="e.g., 1" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Refrigerant Type</label>
+                    <input id="eq-refrigerant" type="text" value="${esc(eq?.Refrigerant_Type || '')}" placeholder="e.g., R-410A, R-454B" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Fuel Source</label>
+                    <input id="eq-fuel" type="text" value="${esc(eq?.Fuel_Source || '')}" placeholder="e.g., Natural Gas, Propane, Electric" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div class="sm:col-span-2">
+                    <label class="block font-bold text-slate-700 mb-1">Additional Materials Required</label>
+                    <input id="eq-addl-materials" type="text" value="${esc(eq?.Additional_Materials_Required || '')}" placeholder="e.g., Pan tablets, coil cleaner, humidifier canister" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Status</label>
@@ -588,6 +807,11 @@
         if (!tag) return showToast('Unit Tag / Equipment ID is required.', 'error');
         if (!eqType) return showToast('Equipment Type is required.', 'error');
 
+        const f1Size = document.getElementById('eq-f1-size').value.trim();
+        const f1Qty = document.getElementById('eq-f1-qty').value.trim();
+        const b1Size = document.getElementById('eq-b1-size').value.trim();
+        const b1Qty = document.getElementById('eq-b1-qty').value.trim();
+
         const docId = eqId || safeDocId(`${selectedSiteKey}__${tag}`);
         const data = {
             siteKey: selectedSiteKey,
@@ -597,10 +821,21 @@
             Model: document.getElementById('eq-model').value.trim(),
             Serial: document.getElementById('eq-serial').value.trim(),
             Location: document.getElementById('eq-location').value.trim(),
-            Filter_Size: document.getElementById('eq-filter-size').value.trim(),
-            Filter_Qty: document.getElementById('eq-filter-qty').value.trim(),
-            Belt_Size: document.getElementById('eq-belt-size').value.trim(),
-            Belt_Qty: document.getElementById('eq-belt-qty').value.trim(),
+            Filter_1_Size_Type: f1Size,
+            Filter_1_Qty: f1Qty,
+            Filter_2_Size_Type: document.getElementById('eq-f2-size').value.trim(),
+            Filter_2_Qty: document.getElementById('eq-f2-qty').value.trim(),
+            Belt_1_Size: b1Size,
+            Belt_1_Qty: b1Qty,
+            Belt_2_Size: document.getElementById('eq-b2-size').value.trim(),
+            Belt_2_Qty: document.getElementById('eq-b2-qty').value.trim(),
+            Refrigerant_Type: document.getElementById('eq-refrigerant').value.trim(),
+            Fuel_Source: document.getElementById('eq-fuel').value.trim(),
+            Additional_Materials_Required: document.getElementById('eq-addl-materials').value.trim(),
+            Filter_Size: f1Size,
+            Filter_Qty: f1Qty,
+            Belt_Size: b1Size,
+            Belt_Qty: b1Qty,
             Equipment_Status: document.getElementById('eq-status').value,
             dataPlatePhoto: pendingDataPlatePhoto || '',
             updatedAt: new Date().toISOString()

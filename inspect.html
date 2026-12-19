@@ -18,18 +18,32 @@
 <body class="antialiased">
 <script>
     const urlParams = new URLSearchParams(window.location.search);
-    let activeWoId = urlParams.get('wo') || '';
-    let activeEqId = urlParams.get('eq') || '';
+    const activeWoId = urlParams.get('wo') || '';
+    const activeEqId = urlParams.get('eq') || '';
 
-    let allWorkOrders = [];
-    let currentWo = null;
-    let currentSite = null;
-    let siteEquipment = [];
-    let equipmentLoaded = false;
-    let showValidation = false;
-    let saveTimer = null;
-    let isDirty = false;
-    let pendingChangePlatePhoto = '';
+    const COMPONENT_OPTIONS = [
+        'Outdoor Disconnect',
+        'Blower Motor',
+        'Compressor',
+        'Pump',
+        'Exhaust Fan',
+        'Supply Fan',
+        'Condenser Fan Motor',
+        'Indoor Blower Motor',
+        'Electric Heat Strip',
+        'Whole Unit',
+        'Other'
+    ];
+
+    const RATED_VOLTAGES = ['120V', '208V', '240V', '277V', '480V', '600V'];
+
+    const FUEL_TYPE_OPTIONS = [
+        'Fuel Oil',
+        'Natural Gas',
+        'Propane',
+        'Electric',
+        'Other'
+    ];
 
     const CONTROL_TYPE_OPTIONS = [
         'Programmable Thermostat',
@@ -38,91 +52,147 @@
         'Economizer / Dampers',
         'Low Ambient Controls',
         'High / Low Pressure Safeties',
-        'Smoke / Fire Shutdown'
+        'Smoke / Fire Shutdown',
+        'Other'
     ];
+
+    const TEMP_DIFF_OPTIONS = [
+        'Evaporator',
+        'Heating Coil / HTX',
+        'Superheat / Subcool'
+    ];
+
+    let currentWo = null;
+    let currentSite = null;
+    let currentEquipment = null;
+    let localUnit = null;
+    let hasUnsavedChanges = false;
+    let validationErrors = new Map();
+    let pendingChangePlatePhoto = '';
 
     initPage({
         activePage: 'workorders',
         title: 'Unit Inspection',
-        subtitle: 'Complete checklist tasks, record HVAC readings, and capture field photos.',
+        subtitle: 'Complete checklist tasks, readings, and photos for this unit.',
         onReady: () => {
-            bootInspectionPage();
+            window.scrollTo(0, 0);
+            bootInspectPage();
         }
     });
 
-    function bootInspectionPage() {
-        if (!activeWoId) {
-            db.collection('workOrders').orderBy('createdAt', 'desc').onSnapshot((snap) => {
-                allWorkOrders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-                renderWoPickerFallback();
-            });
+    function getTaskCardType(item) {
+        if (!item) return 'standard';
+        const mode = item.Task_Group_Mode || 'Combined_Checkbox';
+        const desc = String(item.Task_Description || '');
+
+        if (mode === 'Combined_Checkbox' && Array.isArray(item.subTasks) && item.subTasks.length > 0) {
+            return 'combined';
+        }
+        if (mode === 'Combustion_Analysis' || /combustion/i.test(desc)) return 'combustion';
+        if (/\b(voltage|volts?)\b/i.test(desc)) return 'voltage';
+        if (/\b(amperage|amp\s*draw|amps?)\b/i.test(desc)) return 'amperage';
+        if (/\b(fuel\s*type|fuel\s*source)\b/i.test(desc)) return 'fuel';
+        if (/\b(control\s*types?|controls?)\b/i.test(desc)) return 'controls';
+        if (/\b(temperature\s*diff(erence)?|temp\s*diff(erence)?|delta\s*t|temp(erature)?\s*rise|superheat|subcool)\b/i.test(desc)) return 'tempDiff';
+        return 'standard';
+    }
+
+    function ensureChecklistDefaults(unit) {
+        if (!unit) return;
+        unit.checklist = Array.isArray(unit.checklist) ? unit.checklist : [];
+        unit.extraPhotos = Array.isArray(unit.extraPhotos) ? unit.extraPhotos : [];
+        unit.unitNotes = unit.unitNotes || '';
+
+        unit.checklist.forEach(item => {
+            item.photos = Array.isArray(item.photos) ? item.photos : [];
+            item.readings = item.readings || {};
+            const type = getTaskCardType(item);
+
+            if (type === 'voltage') {
+                if (!Array.isArray(item.voltageEntries) || item.voltageEntries.length === 0) {
+                    item.voltageEntries = [{ component: 'Outdoor Disconnect', componentOther: '', phase: '', ratedVoltage: '', l1l2: '', l2l3: '', l1l3: '' }];
+                }
+            } else if (type === 'amperage') {
+                if (!Array.isArray(item.amperageEntries) || item.amperageEntries.length === 0) {
+                    item.amperageEntries = [{ component: 'Blower Motor', componentOther: '', fla: '', l1: '', l2: '', l3: '' }];
+                }
+            } else if (type === 'fuel') {
+                item.fuelTypes = Array.isArray(item.fuelTypes) ? item.fuelTypes : [];
+                item.fuelOther = item.fuelOther || '';
+            } else if (type === 'controls') {
+                item.controlTypes = Array.isArray(item.controlTypes) ? item.controlTypes : [];
+                item.controlOther = item.controlOther || '';
+            } else if (type === 'tempDiff') {
+                if (!Array.isArray(item.tempEntries) || item.tempEntries.length === 0) {
+                    item.tempEntries = [{ type: 'Evaporator', val1: '', val2: '', diff: '' }];
+                }
+            }
+        });
+    }
+
+    async function bootInspectPage() {
+        if (!activeWoId || !activeEqId) {
+            renderErrorState('Missing Work Order or Equipment ID in URL.');
             return;
         }
 
-        db.collection('workOrders').doc(activeWoId).onSnapshot(async (doc) => {
-            if (!doc.exists) {
-                renderNotFound();
+        try {
+            const woDoc = await db.collection('workOrders').doc(activeWoId).get();
+            if (!woDoc.exists) {
+                renderErrorState('Work Order not found.');
                 return;
             }
-            if (isDirty) return;
+            currentWo = { id: woDoc.id, ...woDoc.data() };
 
-            currentWo = { id: doc.id, ...doc.data() };
-            normalizeWorkOrderUnits(currentWo);
+            const foundUnit = (currentWo.unitInspections || []).find(u => u.eqId === activeEqId);
+            if (!foundUnit) {
+                renderErrorState('This equipment unit is not attached to the selected Work Order.');
+                return;
+            }
+            localUnit = JSON.parse(JSON.stringify(foundUnit));
+            ensureChecklistDefaults(localUnit);
 
-            if (!currentSite || (currentSite.siteKey || currentSite.id) !== currentWo.siteKey) {
-                const siteSnap = await db.collection('sites').where('siteKey', '==', currentWo.siteKey).limit(1).get();
-                if (!siteSnap.empty) {
-                    currentSite = { id: siteSnap.docs[0].id, ...siteSnap.docs[0].data() };
-                } else {
-                    const byId = await db.collection('sites').doc(currentWo.siteKey).get();
-                    currentSite = byId.exists ? { id: byId.id, ...byId.data() } : null;
-                }
+            const [siteSnap, eqDoc] = await Promise.all([
+                db.collection('sites').where('siteKey', '==', currentWo.siteKey).limit(1).get(),
+                db.collection('equipment').doc(activeEqId).get()
+            ]);
+
+            if (!siteSnap.empty) {
+                currentSite = { id: siteSnap.docs[0].id, ...siteSnap.docs[0].data() };
+            } else {
+                const byId = await db.collection('sites').doc(currentWo.siteKey).get();
+                currentSite = byId.exists ? { id: byId.id, ...byId.data() } : null;
             }
 
-            if (!equipmentLoaded) {
-                const eqSnap = await db.collection('equipment').where('siteKey', '==', currentWo.siteKey).get();
-                siteEquipment = eqSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-                equipmentLoaded = true;
-            }
-
-            const units = currentWo.unitInspections || [];
-            if (units.length > 0 && (!activeEqId || !units.some(u => u.eqId === activeEqId))) {
-                const sorted = getSortedUnits(units);
-                activeEqId = sorted[0].eqId;
-            }
-
-            renderInspectionView();
-        }, (err) => {
+            currentEquipment = eqDoc.exists ? { id: eqDoc.id, ...eqDoc.data() } : null;
+            renderInspectPage();
+            window.scrollTo(0, 0);
+        } catch (err) {
             console.error(err);
-            showToast('Failed to load Work Order.', 'error');
-        });
+            renderErrorState(err.message || 'Failed to load unit inspection.');
+        }
     }
 
-    function normalizeWorkOrderUnits(wo) {
-        if (!Array.isArray(wo.unitInspections)) wo.unitInspections = [];
-        wo.unitInspections.forEach(u => {
-            if (!Array.isArray(u.checklist)) u.checklist = [];
-            if (!Array.isArray(u.extraReadings)) u.extraReadings = [];
-            if (!Array.isArray(u.extraPhotos)) u.extraPhotos = [];
-            if (!u.hvacReadings) {
-                u.hvacReadings = {
-                    l1l2: '', l2l3: '', l1l3: '',
-                    blowerAmps: '', comp1Amps: '', condFanAmps: '', inducerAmps: '',
-                    returnTemp: '', supplyTemp: '', deltaT: '',
-                    controlTypes: []
-                };
-            }
-            if (!Array.isArray(u.hvacReadings.controlTypes)) u.hvacReadings.controlTypes = [];
-            u.checklist.forEach(item => {
-                if (!item.readings || typeof item.readings !== 'object') item.readings = {};
-                if (!Array.isArray(item.photos)) item.photos = [];
-                if (!Array.isArray(item.subTasks)) item.subTasks = [];
-            });
-        });
+    function renderErrorState(msg) {
+        const main = document.getElementById('main-content');
+        if (!main) return;
+        main.innerHTML = `
+            <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs space-y-3">
+                <i class="fa-solid fa-circle-exclamation text-3xl text-rose-500"></i>
+                <p class="text-sm font-extrabold text-slate-900">${esc(msg)}</p>
+                <a href="${activeWoId ? `workorder.html?id=${encodeURIComponent(activeWoId)}` : 'index.html'}" class="inline-block px-4 py-2 rounded-xl bg-slate-900 text-white font-bold">Go Back</a>
+            </div>
+        `;
     }
 
-    function getSortedUnits(units) {
-        return [...(units || [])].sort((a, b) => {
+    function markDirty() {
+        hasUnsavedChanges = true;
+        const badge = document.getElementById('unsaved-badge');
+        if (badge) badge.classList.remove('hidden');
+    }
+
+    function getSortedWoUnits() {
+        return [...(currentWo?.unitInspections || [])].sort((a, b) => {
             const aDone = a.completed ? 1 : 0;
             const bDone = b.completed ? 1 : 0;
             if (aDone !== bDone) return aDone - bDone;
@@ -130,618 +200,643 @@
         });
     }
 
-    function getActiveUnit() {
-        return (currentWo?.unitInspections || []).find(u => u.eqId === activeEqId) || null;
+    function formatPair(size, qty) {
+        const s = String(size || '').trim();
+        if (!s) return '';
+        const q = String(qty || '').trim();
+        return q ? `${s} (x${q})` : s;
     }
 
-    function selectUnit(eqId) {
-        if (isDirty) flushSave();
-        activeEqId = eqId;
-        showValidation = false;
-        const nextUrl = `inspect.html?wo=${encodeURIComponent(activeWoId)}&eq=${encodeURIComponent(eqId)}`;
-        window.history.replaceState({}, '', nextUrl);
-        renderInspectionView();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-
-    function renderWoPickerFallback() {
+    /* =====================================================================
+       MAIN INSPECTION RENDER
+       ===================================================================== */
+    function renderInspectPage() {
         const main = document.getElementById('main-content');
-        if (!main) return;
-        const myId = window.currentUserProfile?.id;
-        const visible = isAdmin()
-            ? allWorkOrders
-            : allWorkOrders.filter(wo => Array.isArray(wo.assignedTechIds) && wo.assignedTechIds.includes(myId));
+        if (!main || !localUnit || !currentWo) return;
+
+        const eq = currentEquipment || {};
+        const woUnits = getSortedWoUnits();
+        const filtersText = [
+            formatPair(eq.Filter_1_Size_Type || eq.Filter_Size, eq.Filter_1_Qty || eq.Filter_Qty),
+            formatPair(eq.Filter_2_Size_Type, eq.Filter_2_Qty)
+        ].filter(Boolean).join(', ');
+        const beltsText = [
+            formatPair(eq.Belt_1_Size || eq.Belt_Size, eq.Belt_1_Qty || eq.Belt_Qty),
+            formatPair(eq.Belt_2_Size, eq.Belt_2_Qty)
+        ].filter(Boolean).join(', ');
 
         main.innerHTML = `
-            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
-                <div class="flex items-center justify-between gap-3">
-                    <div>
-                        <h2 class="text-base font-extrabold text-slate-900">Select a Work Order to Inspect</h2>
-                        <p class="text-xs text-slate-500">Pick an active Work Order below to open its unit inspection checklists.</p>
-                    </div>
-                    <a href="index.html" class="px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700">
-                        <i class="fa-solid fa-arrow-left mr-1.5"></i>Back to Dashboard
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2">
+                    <a href="workorder.html?id=${encodeURIComponent(currentWo.id)}" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-sm">
+                        <i class="fa-solid fa-arrow-left mr-1.5"></i>Back to WO #${esc(currentWo.woNumber)}
                     </a>
+                    <select onchange="if(this.value) window.location.href='inspect.html?wo=${encodeURIComponent(currentWo.id)}&eq='+encodeURIComponent(this.value)" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 shadow-sm">
+                        ${woUnits.map(u => `
+                            <option value="${esc(u.eqId)}" ${u.eqId === activeEqId ? 'selected' : ''}>
+                                ${u.completed ? '✓ ' : ''}${esc(u.equipmentTag)} (${esc(u.equipmentType)})
+                            </option>
+                        `).join('')}
+                    </select>
                 </div>
-                ${visible.length === 0 ? `
-                    <div class="p-8 text-center text-xs text-slate-500 border border-dashed border-slate-300 rounded-xl">
-                        No Work Orders found yet. Create a Work Order from the <a href="index.html" class="text-blue-600 font-bold hover:underline">PM Work Orders</a> page first.
+
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <span id="unsaved-badge" class="${hasUnsavedChanges ? '' : 'hidden'} px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 font-bold text-[11px]">Unsaved Changes</span>
+                    <button onclick="saveUnitProgress(false)" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 font-bold text-slate-700 shadow-sm">
+                        <i class="fa-solid fa-floppy-disk mr-1.5"></i>Save Progress
+                    </button>
+                    <button onclick="completeUnitInspection()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-sm">
+                        <i class="fa-solid fa-circle-check mr-1.5"></i>Complete Unit Inspection
+                    </button>
+                </div>
+            </div>
+
+            <!-- Unit Header Card -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
+                <div class="flex flex-wrap items-start justify-between gap-4">
+                    <div class="flex items-start gap-3.5 min-w-0">
+                        ${eq.dataPlatePhoto ? `
+                            <button onclick="viewUnitPhoto('${esc(localUnit.equipmentTag)} — Data Plate', currentEquipment.dataPlatePhoto)" class="w-16 h-16 rounded-xl overflow-hidden border border-slate-200 shrink-0 hover:ring-2 hover:ring-blue-500">
+                                <img src="${eq.dataPlatePhoto}" alt="Data Plate" class="w-full h-full object-cover">
+                            </button>
+                        ` : `
+                            <div class="w-14 h-14 rounded-xl bg-slate-100 border border-slate-200 text-slate-400 flex items-center justify-center text-xl shrink-0">
+                                <i class="fa-solid fa-fan"></i>
+                            </div>
+                        `}
+                        <div class="space-y-1 min-w-0">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h2 class="font-mono text-xl font-extrabold text-slate-900">${esc(localUnit.equipmentTag)}</h2>
+                                <span class="px-2.5 py-0.5 rounded-md bg-blue-100 text-blue-800 text-xs font-bold">${esc(localUnit.equipmentType)}</span>
+                                ${localUnit.completed ? '<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold"><i class="fa-solid fa-check mr-1"></i>Completed</span>' : ''}
+                            </div>
+                            <p class="text-xs font-bold text-slate-600">${esc(currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey)}</p>
+                            <p class="text-[11px] text-slate-500">
+                                ${[eq.Manufacturer, eq.Model ? `Model: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : '', eq.Location ? `Loc: ${eq.Location}` : ''].filter(Boolean).map(esc).join(' • ') || 'No nameplate specs recorded'}
+                            </p>
+                        </div>
                     </div>
+
+                    <button onclick="openReportChangeModal()" class="px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-bold shrink-0">
+                        <i class="fa-solid fa-pen-to-square mr-1.5"></i>Report Equipment Change
+                    </button>
+                </div>
+
+                ${(filtersText || beltsText || eq.Refrigerant_Type || eq.Fuel_Source || eq.Additional_Materials_Required) ? `
+                    <div class="pt-3 border-t border-slate-100 flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-slate-600">
+                        ${filtersText ? `<span><strong class="text-slate-800">Filters:</strong> ${esc(filtersText)}</span>` : ''}
+                        ${beltsText ? `<span><strong class="text-slate-800">Belts:</strong> ${esc(beltsText)}</span>` : ''}
+                        ${eq.Refrigerant_Type ? `<span><strong class="text-slate-800">Refrigerant:</strong> ${esc(eq.Refrigerant_Type)}</span>` : ''}
+                        ${eq.Fuel_Source ? `<span><strong class="text-slate-800">Fuel:</strong> ${esc(eq.Fuel_Source)}</span>` : ''}
+                        ${eq.Additional_Materials_Required ? `<span><strong class="text-slate-800">Additional Materials:</strong> ${esc(eq.Additional_Materials_Required)}</span>` : ''}
+                    </div>
+                ` : ''}
+            </div>
+
+            <!-- Checklist Tasks -->
+            <div class="space-y-4">
+                ${localUnit.checklist.length === 0 ? `
+                    <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">
+                        No inspection tasks were generated for this unit.
+                    </div>
+                ` : localUnit.checklist.map((item, idx) => renderTaskCard(item, idx)).join('')}
+            </div>
+
+            <!-- Additional Unit Photos (All Equipment, All Visits) -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3 text-xs">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h3 class="text-sm font-extrabold text-slate-900"><i class="fa-solid fa-camera text-blue-600 mr-1.5"></i>Additional Unit Photos</h3>
+                        <p class="text-[11px] text-slate-500">Attach any extra inspection photos for this unit (optional).</p>
+                    </div>
+                    <label class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer">
+                        <i class="fa-solid fa-plus mr-1.5"></i>Add Photo
+                        <input type="file" accept="image/*" capture="environment" class="hidden" onchange="handleExtraPhotoUpload(event)">
+                    </label>
+                </div>
+
+                ${localUnit.extraPhotos.length === 0 ? `
+                    <p class="text-[11px] text-slate-400">No additional photos attached.</p>
                 ` : `
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        ${visible.map(wo => `
-                            <a href="inspect.html?wo=${encodeURIComponent(wo.id)}" class="p-4 rounded-xl border border-slate-200 hover:border-red-400 hover:bg-red-50/40 transition flex items-center justify-between gap-3">
-                                <div>
-                                    <div class="font-mono text-sm font-extrabold text-blue-600">${esc(wo.woNumber)}</div>
-                                    <div class="text-xs font-bold text-slate-800 mt-0.5">${esc(wo.siteKey)}</div>
-                                    <div class="text-[11px] text-slate-500">${esc((wo.inspectionTypes || []).join(', '))} • ${(wo.unitInspections || []).length} unit(s)</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        ${localUnit.extraPhotos.map((p, pIdx) => `
+                            <div class="rounded-xl border border-slate-200 p-2.5 bg-slate-50 space-y-2">
+                                <button type="button" onclick="viewUnitPhoto('Additional Photo', localUnit.extraPhotos[${pIdx}].dataUrl)" class="block w-full h-36 rounded-lg overflow-hidden border border-slate-200 bg-white">
+                                    <img src="${p.dataUrl}" alt="Unit Photo" class="w-full h-full object-cover">
+                                </button>
+                                <div class="flex items-center gap-1.5">
+                                    <input type="text" value="${esc(p.caption || '')}" oninput="localUnit.extraPhotos[${pIdx}].caption=this.value; markDirty();" placeholder="Photo caption..." class="flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white text-xs">
+                                    <button type="button" onclick="deleteExtraPhoto(${pIdx})" title="Delete Photo" class="p-2 rounded-lg text-rose-600 hover:bg-rose-100">
+                                        <i class="fa-solid fa-trash-can"></i>
+                                    </button>
                                 </div>
-                                <span class="px-2.5 py-1 rounded-full text-[10px] font-bold ${getStatusBadgeClass(wo.status)}">${esc(wo.status)}</span>
-                            </a>
+                            </div>
                         `).join('')}
                     </div>
                 `}
             </div>
-        `;
-    }
 
-    function renderNotFound() {
-        const main = document.getElementById('main-content');
-        if (!main) return;
-        main.innerHTML = `
-            <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs space-y-3">
-                <i class="fa-solid fa-circle-exclamation text-3xl text-rose-500"></i>
-                <p class="text-sm font-extrabold text-slate-900">Work Order Not Found</p>
-                <a href="index.html" class="inline-block px-4 py-2 rounded-xl bg-slate-900 text-white font-bold">Return to PM Work Orders</a>
+            <!-- Overall Unit Notes -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-2 text-xs">
+                <label class="block text-sm font-extrabold text-slate-900"><i class="fa-solid fa-note-sticky text-amber-500 mr-1.5"></i>Unit Notes</label>
+                <textarea rows="3" oninput="localUnit.unitNotes=this.value; markDirty();" placeholder="General observations, recommendations, or follow-up notes for this unit..." class="w-full rounded-xl border border-slate-300 p-3">${esc(localUnit.unitNotes || '')}</textarea>
+            </div>
+
+            <!-- Bottom Actions -->
+            <div class="flex flex-wrap items-center justify-end gap-3 pb-6 text-xs">
+                <button onclick="saveUnitProgress(false)" class="px-5 py-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 font-bold text-slate-700 shadow-sm">
+                    <i class="fa-solid fa-floppy-disk mr-1.5"></i>Save Progress
+                </button>
+                <button onclick="completeUnitInspection()" class="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-sm">
+                    <i class="fa-solid fa-circle-check mr-1.5"></i>Complete Unit Inspection
+                </button>
             </div>
         `;
     }
 
     /* =====================================================================
-       VALIDATION ENGINE
+       TASK CARD RENDERERS
        ===================================================================== */
-    function getItemValidationIssues(item) {
-        const issues = [];
-        const status = (item.status || '').trim();
-        if (!status) {
-            issues.push('Select Pass, Fail, or N/A');
-        }
-
-        const isCombustion = item.Task_Group_Mode === 'Combustion_Analysis';
-        const isReading = item.Task_Group_Mode === 'Individual_Reading';
-        const photoReqOnFail = String(item.Requires_Photo_On_Fail || '').toLowerCase() === 'yes';
-
-        if (status && status !== 'N/A') {
-            if (isReading && !String(item.reading || '').trim()) {
-                issues.push(`Enter ${item.Reading_Label || 'reading'}`);
-            }
-            if (isCombustion) {
-                const r = item.readings || {};
-                const hasAnyCombustion = [r.o2, r.co2, r.co, r.stackTemp, r.efficiency].some(v => String(v || '').trim() !== '');
-                if (!hasAnyCombustion) issues.push('Enter combustion readings');
-                if ((item.photos || []).length === 0) issues.push('Attach combustion analyzer photo');
-            }
-        }
-
-        if (status === 'Fail') {
-            if (!String(item.notes || '').trim()) {
-                issues.push('Fail notes are required');
-            }
-            if (photoReqOnFail && (item.photos || []).length === 0) {
-                issues.push('Photo required on Fail');
-            }
-        }
-        return issues;
-    }
-
-    /* =====================================================================
-       MAIN INSPECTION VIEW
-       ===================================================================== */
-    function renderInspectionView() {
-        const main = document.getElementById('main-content');
-        if (!main || !currentWo) return;
-
-        const units = currentWo.unitInspections || [];
-        const sortedUnits = getSortedUnits(units);
-        const unit = getActiveUnit();
-        const eqRecord = unit ? siteEquipment.find(e => e.id === unit.eqId || e.Equipment_ID === unit.equipmentTag) : null;
-        const doneCount = units.filter(u => u.completed).length;
-
-        main.innerHTML = `
-            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3">
-                <div class="flex flex-wrap items-center gap-2.5">
-                    <a href="workorder.html?id=${encodeURIComponent(currentWo.id)}" class="px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700">
-                        <i class="fa-solid fa-arrow-left mr-1"></i>Work Order
-                    </a>
-                    <a href="index.html" class="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-500">
-                        All WOs
-                    </a>
-                    <div class="pl-1">
-                        <div class="flex items-center gap-2">
-                            <span class="font-mono text-sm font-extrabold text-blue-600">${esc(currentWo.woNumber)}</span>
-                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${getStatusBadgeClass(currentWo.status)}">${esc(currentWo.status)}</span>
-                        </div>
-                        <div class="text-xs font-bold text-slate-800">${esc(currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey)}</div>
-                    </div>
-                </div>
-                <div class="flex flex-wrap items-center gap-2 text-xs">
-                    <span class="px-3 py-1.5 rounded-xl bg-slate-100 font-bold text-slate-700">${doneCount} / ${units.length} Units Complete</span>
-                    <button onclick="flushSave(true)" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">
-                        <i class="fa-solid fa-floppy-disk mr-1.5"></i>Save Progress
-                    </button>
-                </div>
-            </div>
-
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                <div class="lg:col-span-3 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-                    <div class="p-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
-                        <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-700">Units (${units.length})</h3>
-                        <span class="text-[10px] text-slate-500 font-semibold">Done moved to bottom</span>
-                    </div>
-                    <div class="divide-y divide-slate-100 max-h-[65vh] overflow-y-auto">
-                        ${sortedUnits.map(u => {
-                            const isSelected = u.eqId === activeEqId;
-                            const failCount = (u.checklist || []).filter(c => c.status === 'Fail').length;
-                            const baseBg = u.completed
-                                ? (isSelected ? 'bg-emerald-100 border-l-4 border-emerald-600' : 'bg-emerald-50/70 hover:bg-emerald-100/70 border-l-4 border-emerald-400')
-                                : (isSelected ? 'bg-red-50 border-l-4 border-red-600' : 'hover:bg-slate-50 border-l-4 border-transparent');
-                            return `
-                                <button onclick="selectUnit('${esc(u.eqId)}')" class="w-full text-left p-3 transition flex items-center justify-between gap-2 ${baseBg}">
-                                    <div class="min-w-0">
-                                        <div class="flex items-center gap-1.5">
-                                            ${u.completed ? '<i class="fa-solid fa-circle-check text-emerald-600 text-xs"></i>' : '<i class="fa-regular fa-circle text-slate-400 text-xs"></i>'}
-                                            <span class="font-mono text-xs font-extrabold ${u.completed ? 'text-emerald-900' : 'text-slate-900'} truncate">${esc(u.equipmentTag)}</span>
-                                        </div>
-                                        <div class="text-[11px] text-slate-500 truncate mt-0.5">${esc(u.equipmentType)}</div>
-                                    </div>
-                                    ${failCount > 0 ? `<span class="shrink-0 px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-700 text-[10px] font-extrabold">${failCount} Fail</span>` : ''}
-                                </button>
-                            `;
-                        }).join('')}
-                    </div>
-                </div>
-
-                <div class="lg:col-span-9 space-y-5">
-                    ${!unit ? `
-                        <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-500">
-                            No equipment units are attached to this Work Order.
-                        </div>
-                    ` : renderUnitWorkspace(unit, eqRecord)}
-                </div>
-            </div>
-        `;
-    }
-
-    function renderUnitWorkspace(unit, eq) {
-        const hr = unit.hvacReadings || {};
-        const checklist = unit.checklist || [];
-        const totalIssues = checklist.reduce((sum, item) => sum + (getItemValidationIssues(item).length > 0 ? 1 : 0), 0);
-
-        return `
-            <div class="bg-white rounded-2xl border ${unit.completed ? 'border-emerald-300 bg-emerald-50/30' : 'border-slate-200'} shadow-sm p-5 space-y-4">
-                <div class="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                        <div class="flex flex-wrap items-center gap-2">
-                            <h2 class="text-lg font-extrabold font-mono text-slate-900">${esc(unit.equipmentTag)}</h2>
-                            <span class="px-2.5 py-0.5 rounded-md bg-blue-50 text-blue-800 text-xs font-bold">${esc(unit.equipmentType)}</span>
-                            ${unit.completed
-                                ? `<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold"><i class="fa-solid fa-check mr-1"></i>Completed</span>`
-                                : `<span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">In Progress</span>`
-                            }
-                        </div>
-                        <p class="text-xs text-slate-600 mt-1">
-                            ${eq ? [eq.Manufacturer, eq.Model ? `Model: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : '', eq.Location ? `Loc: ${eq.Location}` : ''].filter(Boolean).map(esc).join(' • ') : 'Equipment record details not found.'}
-                        </p>
-                        ${eq && (eq.Filter_Size || eq.Belt_Size) ? `
-                            <p class="text-[11px] text-slate-500 mt-1">
-                                ${eq.Filter_Size ? `<span class="mr-3"><strong>Filters:</strong> ${esc(eq.Filter_Size)}${eq.Filter_Qty ? ` (x${esc(eq.Filter_Qty)})` : ''}</span>` : ''}
-                                ${eq.Belt_Size ? `<span><strong>Belts:</strong> ${esc(eq.Belt_Size)}${eq.Belt_Qty ? ` (x${esc(eq.Belt_Qty)})` : ''}</span>` : ''}
-                            </p>
-                        ` : ''}
-                    </div>
-                    <button onclick="openEquipmentChangeModal()" class="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold">
-                        <i class="fa-solid fa-code-pull-request mr-1.5"></i>Report Equipment Update
-                    </button>
-                </div>
-            </div>
-
-            <div class="space-y-3">
-                <div class="flex items-center justify-between">
-                    <h3 class="text-sm font-extrabold text-slate-900">Inspection Checklist (${checklist.length} Item${checklist.length === 1 ? '' : 's'})</h3>
-                    ${showValidation && totalIssues > 0 ? `<span class="text-xs font-bold text-rose-600"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${totalIssues} item(s) need attention</span>` : ''}
-                </div>
-
-                ${checklist.length === 0 ? `
-                    <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
-                        No checklist tasks matched this unit's Equipment Type and Visit Type. You can still record readings, photos, and unit notes below.
-                    </div>
-                ` : checklist.map((item, idx) => renderChecklistCard(item, idx)).join('')}
-            </div>
-
-            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4 text-xs">
-                <h3 class="text-sm font-extrabold text-slate-900"><i class="fa-solid fa-gauge-high text-red-600 mr-1.5"></i>Electrical, Airflow &amp; Controls Readings</h3>
-
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                        <div class="font-extrabold text-slate-800">Line Voltage (V)</div>
-                        <div class="grid grid-cols-3 gap-2">
-                            <div>
-                                <label class="block text-[10px] font-bold text-slate-500 mb-0.5">L1–L2</label>
-                                <input type="text" value="${esc(hr.l1l2 || '')}" oninput="updateHvacField('l1l2', this.value)" placeholder="V" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-mono">
-                            </div>
-                            <div>
-                                <label class="block text-[10px] font-bold text-slate-500 mb-0.5">L2–L3</label>
-                                <input type="text" value="${esc(hr.l2l3 || '')}" oninput="updateHvacField('l2l3', this.value)" placeholder="V" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-mono">
-                            </div>
-                            <div>
-                                <label class="block text-[10px] font-bold text-slate-500 mb-0.5">L1–L3</label>
-                                <input type="text" value="${esc(hr.l1l3 || '')}" oninput="updateHvacField('l1l3', this.value)" placeholder="V" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-mono">
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                        <div class="font-extrabold text-slate-800">Temperature Difference (°F)</div>
-                        <div class="grid grid-cols-3 gap-2">
-                            <div>
-                                <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Return</label>
-                                <input type="number" step="0.1" value="${esc(hr.returnTemp || '')}" oninput="updateTempDiff('returnTemp', this.value)" placeholder="°F" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-mono">
-                            </div>
-                            <div>
-                                <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Supply</label>
-                                <input type="number" step="0.1" value="${esc(hr.supplyTemp || '')}" oninput="updateTempDiff('supplyTemp', this.value)" placeholder="°F" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-mono">
-                            </div>
-                            <div>
-                                <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Delta T</label>
-                                <input id="hvac-delta-t" type="text" value="${esc(hr.deltaT || '')}" oninput="updateHvacField('deltaT', this.value)" placeholder="Auto" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-blue-50 font-mono font-bold text-blue-800">
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                        <div class="font-extrabold text-slate-800">Component Amperage (A)</div>
-                        <div class="grid grid-cols-2 gap-2">
-                            <div>
-                                <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Blower</label>
-                                <input type="text" value="${esc(hr.blowerAmps || '')}" oninput="updateHvacField('blowerAmps', this.value)" placeholder="A" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-mono">
-                            </div>
-                            <div>
-                                <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Comp 1</label>
-                                <input type="text" value="${esc(hr.comp1Amps || '')}" oninput="updateHvacField('comp1Amps', this.value)" placeholder="A" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-mono">
-                            </div>
-                            <div>
-                                <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Cond Fan</label>
-                                <input type="text" value="${esc(hr.condFanAmps || '')}" oninput="updateHvacField('condFanAmps', this.value)" placeholder="A" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-mono">
-                            </div>
-                            <div>
-                                <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Inducer</label>
-                                <input type="text" value="${esc(hr.inducerAmps || '')}" oninput="updateHvacField('inducerAmps', this.value)" placeholder="A" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white font-mono">
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div>
-                    <div class="font-extrabold text-slate-800 mb-2">Control Types Verified</div>
-                    <div class="flex flex-wrap gap-2">
-                        ${CONTROL_TYPE_OPTIONS.map(ctrl => {
-                            const checked = (hr.controlTypes || []).includes(ctrl);
-                            return `
-                                <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border cursor-pointer font-semibold transition ${checked ? 'bg-blue-50 border-blue-300 text-blue-900' : 'bg-slate-50 border-slate-200 text-slate-700'}">
-                                    <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleControlType('${esc(ctrl)}', this.checked)" class="rounded text-blue-600">
-                                    <span>${esc(ctrl)}</span>
-                                </label>
-                            `;
-                        }).join('')}
-                    </div>
-                </div>
-            </div>
-
-            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-5 text-xs">
-                <div class="space-y-2.5">
-                    <div class="flex items-center justify-between">
-                        <h3 class="text-sm font-extrabold text-slate-900">Additional Readings</h3>
-                        <button onclick="addExtraReading()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold">
-                            <i class="fa-solid fa-plus mr-1"></i>Add Reading Line
-                        </button>
-                    </div>
-                    ${(unit.extraReadings || []).length === 0 ? `<p class="text-slate-400">No extra reading lines added.</p>` : `
-                        <div class="space-y-2">
-                            ${unit.extraReadings.map((r, rIdx) => `
-                                <div class="grid grid-cols-12 gap-2 items-center">
-                                    <input type="text" value="${esc(r.label || '')}" oninput="updateExtraReading(${rIdx}, 'label', this.value)" placeholder="Reading Label (e.g., Static Pressure)" class="col-span-5 rounded-xl border border-slate-300 px-3 py-2">
-                                    <input type="text" value="${esc(r.value || '')}" oninput="updateExtraReading(${rIdx}, 'value', this.value)" placeholder="Value" class="col-span-4 rounded-xl border border-slate-300 px-3 py-2 font-mono">
-                                    <input type="text" value="${esc(r.unit || '')}" oninput="updateExtraReading(${rIdx}, 'unit', this.value)" placeholder="Unit" class="col-span-2 rounded-xl border border-slate-300 px-2.5 py-2">
-                                    <button onclick="deleteExtraReading(${rIdx})" title="Delete Line" class="col-span-1 py-2 rounded-xl text-rose-600 hover:bg-rose-50 font-bold">
-                                        <i class="fa-solid fa-trash-can"></i>
-                                    </button>
-                                </div>
-                            `).join('')}
-                        </div>
-                    `}
-                </div>
-
-                <div class="space-y-2.5 pt-4 border-t border-slate-100">
-                    <div class="flex items-center justify-between">
-                        <h3 class="text-sm font-extrabold text-slate-900">Additional Unit Photos</h3>
-                        <label class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold cursor-pointer">
-                            <i class="fa-solid fa-camera mr-1"></i>Add Photo Line
-                            <input type="file" accept="image/*" capture="environment" class="hidden" onchange="addExtraPhoto(event)">
-                        </label>
-                    </div>
-                    ${(unit.extraPhotos || []).length === 0 ? `<p class="text-slate-400">No additional unit photos attached.</p>` : `
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            ${unit.extraPhotos.map((p, pIdx) => `
-                                <div class="flex items-center gap-3 p-2.5 rounded-xl border border-slate-200 bg-slate-50">
-                                    <img src="${p.dataUrl}" alt="Unit Photo" class="w-16 h-16 rounded-lg object-cover border border-slate-200 shrink-0">
-                                    <input type="text" value="${esc(p.caption || '')}" oninput="updateExtraPhotoCaption(${pIdx}, this.value)" placeholder="Photo caption..." class="flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
-                                    <button onclick="deleteExtraPhoto(${pIdx})" title="Delete Photo" class="p-2 rounded-lg text-rose-600 hover:bg-rose-100">
-                                        <i class="fa-solid fa-trash-can"></i>
-                                    </button>
-                                </div>
-                            `).join('')}
-                        </div>
-                    `}
-                </div>
-
-                <div class="pt-4 border-t border-slate-100">
-                    <label class="block text-sm font-extrabold text-slate-900 mb-1.5">Overall Unit Notes</label>
-                    <textarea rows="3" oninput="updateUnitNotes(this.value)" placeholder="General observations, recommendations, or parts needed..." class="w-full rounded-xl border border-slate-300 p-3">${esc(unit.unitNotes || '')}</textarea>
-                </div>
-            </div>
-
-            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3">
-                <div class="text-xs text-slate-600">
-                    ${unit.completed
-                        ? `<span class="text-emerald-700 font-bold"><i class="fa-solid fa-circle-check mr-1"></i>Completed by ${esc(unit.completedBy || 'Tech')} on ${esc(formatDate(unit.completedAt))}</span>`
-                        : 'All checklist items must have Pass, Fail, or N/A (plus required readings/photos) before completing.'
-                    }
-                </div>
-                <div class="flex flex-wrap items-center gap-2">
-                    ${unit.completed ? `
-                        <button onclick="reopenUnit()" class="px-4 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700">Reopen Unit</button>
-                    ` : `
-                        <button onclick="completeActiveUnit()" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm">
-                            <i class="fa-solid fa-check-double mr-1.5"></i>Complete Unit Inspection
-                        </button>
-                    `}
-                </div>
-            </div>
-        `;
-    }
-
-    function renderChecklistCard(item, idx) {
-        const issues = getItemValidationIssues(item);
-        const borderClass = showValidation && issues.length > 0
-            ? 'border-rose-400 ring-2 ring-rose-100 bg-rose-50/30'
-            : (!item.status ? 'border-amber-300 bg-amber-50/20' : 'border-slate-200 bg-white');
-
-        const btnClass = (val) => {
-            if (item.status !== val) return 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50';
-            if (val === 'Pass') return 'bg-emerald-600 border-emerald-600 text-white shadow-sm';
-            if (val === 'Fail') return 'bg-rose-600 border-rose-600 text-white shadow-sm';
-            return 'bg-slate-700 border-slate-700 text-white shadow-sm';
+    function renderPassFailNaButtons(idx, status) {
+        const btn = (val, label, activeCls) => {
+            const on = status === val;
+            return `<button type="button" onclick="setTaskStatus(${idx}, '${val}')" class="px-3.5 py-2 rounded-xl text-xs font-extrabold transition border ${on ? activeCls : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'}">${label}</button>`;
         };
-
-        const isCombustion = item.Task_Group_Mode === 'Combustion_Analysis';
-        const isReading = item.Task_Group_Mode === 'Individual_Reading';
-        const photoReqOnFail = String(item.Requires_Photo_On_Fail || '').toLowerCase() === 'yes';
-        const showPhotoSection = item.status === 'Fail' || isCombustion || (item.photos || []).length > 0;
-
         return `
-            <div id="chk-card-${idx}" class="rounded-2xl border ${borderClass} shadow-sm p-4 space-y-3 text-xs transition">
-                <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                    <div class="space-y-1 flex-1">
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">${esc(item.Visit_Type || 'PM')}</span>
-                            ${photoReqOnFail ? '<span class="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 text-[10px] font-bold"><i class="fa-solid fa-camera mr-1"></i>Photo on Fail</span>' : ''}
-                            ${isCombustion ? '<span class="px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-[10px] font-bold"><i class="fa-solid fa-fire mr-1"></i>Combustion Analysis</span>' : ''}
-                            ${!item.status ? '<span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">Needs Selection</span>' : ''}
-                        </div>
-                        <div class="text-sm font-extrabold text-slate-900">${esc(item.Task_Description)}</div>
-                        ${(item.subTasks || []).length > 0 ? `
-                            <ul class="list-disc pl-5 text-slate-600 space-y-0.5 pt-1">
-                                ${item.subTasks.map(st => `<li>${esc(st)}</li>`).join('')}
-                            </ul>
-                        ` : ''}
-                    </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+                ${btn('Pass', 'Pass', 'bg-emerald-600 border-emerald-600 text-white shadow-sm')}
+                ${btn('Fail', 'Fail', 'bg-rose-600 border-rose-600 text-white shadow-sm')}
+                ${btn('N/A', 'N/A', 'bg-slate-700 border-slate-700 text-white shadow-sm')}
+            </div>
+        `;
+    }
 
-                    <div class="flex items-center gap-1.5 shrink-0">
-                        ${['Pass', 'Fail', 'N/A'].map(val => `
-                            <button onclick="setItemStatus(${idx}, '${val}')" class="px-3.5 py-2 rounded-xl border font-extrabold transition ${btnClass(val)}">${val}</button>
-                        `).join('')}
-                    </div>
+    function renderNaOnlyButton(idx, status) {
+        const isNa = status === 'N/A';
+        return `
+            <button type="button" onclick="toggleTaskNa(${idx})" class="px-3.5 py-2 rounded-xl text-xs font-extrabold transition border shrink-0 ${isNa ? 'bg-slate-700 border-slate-700 text-white shadow-sm' : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'}">
+                N/A
+            </button>
+        `;
+    }
+
+    function renderTaskPhotos(item, idx, isRequired) {
+        const photos = item.photos || [];
+        return `
+            <div class="space-y-2 pt-1">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-[11px] font-bold ${isRequired && photos.length === 0 ? 'text-rose-600' : 'text-slate-500'}">
+                        <i class="fa-solid fa-camera mr-1"></i>Task Photos ${isRequired ? '(Required)' : '(Optional)'}
+                    </span>
+                    <label class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[11px] cursor-pointer">
+                        <i class="fa-solid fa-upload mr-1"></i>Attach Photo
+                        <input type="file" accept="image/*" capture="environment" class="hidden" onchange="handleTaskPhotoUpload(event, ${idx})">
+                    </label>
                 </div>
-
-                ${isReading ? `
-                    <div class="flex flex-wrap items-center gap-2 pt-1">
-                        <label class="font-bold text-slate-700">${esc(item.Reading_Label || 'Reading')}:</label>
-                        <input type="text" value="${esc(item.reading || '')}" oninput="setItemReading(${idx}, this.value)"
-                            placeholder="Enter value..."
-                            class="w-40 rounded-xl border ${showValidation && item.status !== 'N/A' && !String(item.reading || '').trim() ? 'border-rose-400 bg-rose-50' : 'border-slate-300 bg-white'} px-3 py-1.5 font-mono font-bold">
-                        ${item.Reading_Unit ? `<span class="font-bold text-slate-500">${esc(item.Reading_Unit)}</span>` : ''}
-                    </div>
-                ` : ''}
-
-                ${isCombustion ? `
-                    <div class="p-3 rounded-xl bg-orange-50/60 border border-orange-200 grid grid-cols-2 sm:grid-cols-6 gap-2">
-                        ${[
-                            ['o2', 'O₂ (%)'], ['co2', 'CO₂ (%)'], ['co', 'CO (ppm)'],
-                            ['stackTemp', 'Stack (°F)'], ['efficiency', 'Eff (%)'], ['draft', 'Draft (WC)']
-                        ].map(([k, lbl]) => `
-                            <div>
-                                <label class="block text-[10px] font-bold text-orange-900 mb-0.5">${lbl}</label>
-                                <input type="text" value="${esc(item.readings?.[k] || '')}" oninput="setCombustionField(${idx}, '${k}', this.value)" class="w-full rounded-lg border border-orange-200 px-2 py-1.5 bg-white font-mono">
-                            </div>
-                        `).join('')}
-                    </div>
-                ` : ''}
-
-                <div>
-                    <input type="text" value="${esc(item.notes || '')}" oninput="setItemNotes(${idx}, this.value)"
-                        placeholder="${item.status === 'Fail' ? 'REQUIRED: Describe the failure / deficiency found...' : 'Optional task notes...'}"
-                        class="w-full rounded-xl border ${item.status === 'Fail' && !String(item.notes || '').trim() ? 'border-rose-400 bg-rose-50 placeholder-rose-400' : 'border-slate-200 bg-slate-50'} px-3 py-2">
-                </div>
-
-                ${showPhotoSection ? `
-                    <div class="space-y-2 pt-1">
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                            <span class="font-bold ${(item.status === 'Fail' && photoReqOnFail) || isCombustion ? 'text-rose-700' : 'text-slate-600'}">
-                                <i class="fa-solid fa-camera mr-1"></i>${isCombustion ? 'Combustion Analyzer Photo (Required)' : (photoReqOnFail && item.status === 'Fail' ? 'Deficiency Photo (Required)' : 'Task Photos')}
-                            </span>
-                            <label class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer">
-                                <i class="fa-solid fa-upload mr-1"></i>Attach Photo
-                                <input type="file" accept="image/*" capture="environment" class="hidden" onchange="addTaskPhoto(event, ${idx})">
-                            </label>
-                        </div>
-                        ${(item.photos || []).length > 0 ? `
-                            <div class="flex flex-wrap gap-2">
-                                ${item.photos.map((src, pIdx) => `
-                                    <div class="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200">
-                                        <img src="${typeof src === 'string' ? src : src.dataUrl}" alt="Task Photo" class="w-full h-full object-cover">
-                                        <button onclick="deleteTaskPhoto(${idx}, ${pIdx})" title="Remove Photo" class="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] flex items-center justify-center shadow">
-                                            <i class="fa-solid fa-xmark"></i>
-                                        </button>
-                                    </div>
-                                `).join('')}
-                            </div>
-                        ` : ''}
-                    </div>
-                ` : ''}
-
-                ${showValidation && issues.length > 0 ? `
-                    <div class="text-[11px] font-bold text-rose-600 flex flex-wrap gap-2">
-                        ${issues.map(msg => `<span><i class="fa-solid fa-circle-exclamation mr-1"></i>${esc(msg)}</span>`).join('')}
+                ${photos.length > 0 ? `
+                    <div class="flex flex-wrap gap-2">
+                        ${photos.map((src, pIdx) => {
+                            const url = typeof src === 'string' ? src : src.dataUrl;
+                            return `
+                                <div class="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200 group">
+                                    <button type="button" onclick="viewUnitPhoto('Task Photo', typeof localUnit.checklist[${idx}].photos[${pIdx}] === 'string' ? localUnit.checklist[${idx}].photos[${pIdx}] : localUnit.checklist[${idx}].photos[${pIdx}].dataUrl)" class="w-full h-full">
+                                        <img src="${url}" alt="Task Photo" class="w-full h-full object-cover">
+                                    </button>
+                                    <button type="button" onclick="deleteTaskPhoto(${idx}, ${pIdx})" class="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] flex items-center justify-center shadow">
+                                        <i class="fa-solid fa-xmark"></i>
+                                    </button>
+                                </div>
+                            `;
+                        }).join('')}
                     </div>
                 ` : ''}
             </div>
         `;
     }
 
-    /* =====================================================================
-       STATE UPDATES & AUTOSAVE
-       ===================================================================== */
-    function scheduleSave() {
-        isDirty = true;
-        if (currentWo.status === 'Open') currentWo.status = 'In Progress';
-        clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => flushSave(false), 1200);
+    function renderTaskCard(item, idx) {
+        const type = getTaskCardType(item);
+        const errMsg = validationErrors.get(item.id) || '';
+        const borderCls = errMsg
+            ? 'border-rose-400 ring-2 ring-rose-200'
+            : (item.status === 'Fail' ? 'border-rose-200' : (item.status === 'Pass' ? 'border-emerald-200' : 'border-slate-200'));
+
+        const showOilBadge = Boolean(item.isOil && !/\boil\b/i.test(item.Task_Description || ''));
+        const isNa = item.status === 'N/A';
+        const isFail = item.status === 'Fail';
+        const photoReqOnFail = String(item.Requires_Photo_On_Fail || '').toLowerCase() === 'yes';
+
+        let statusControl = renderPassFailNaButtons(idx, item.status);
+        if (type === 'fuel' || type === 'controls') {
+            statusControl = renderNaOnlyButton(idx, item.status);
+        }
+
+        let bodyHtml = '';
+
+        if (type === 'combined') {
+            bodyHtml = `
+                <ul class="list-disc pl-5 space-y-1 text-slate-700 text-xs">
+                    ${(item.subTasks || []).map(st => `<li>${esc(st)}</li>`).join('')}
+                </ul>
+            `;
+        } else if (type === 'voltage') {
+            bodyHtml = `
+                <div class="${isNa ? 'opacity-50 pointer-events-none' : ''} space-y-3">
+                    ${(item.voltageEntries || []).map((entry, eIdx) => `
+                        <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
+                                    <label class="text-[11px] font-bold text-slate-600">Component:</label>
+                                    <select onchange="updateVoltageEntry(${idx}, ${eIdx}, 'component', this.value, true)" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold">
+                                        ${COMPONENT_OPTIONS.map(opt => `<option value="${esc(opt)}" ${entry.component === opt ? 'selected' : ''}>${esc(opt)}</option>`).join('')}
+                                    </select>
+                                    ${entry.component === 'Other' ? `
+                                        <input type="text" value="${esc(entry.componentOther || '')}" oninput="updateVoltageEntry(${idx}, ${eIdx}, 'componentOther', this.value)" placeholder="Specify component..." class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs w-44">
+                                    ` : ''}
+                                </div>
+                                ${(item.voltageEntries || []).length > 1 ? `
+                                    <button type="button" onclick="deleteVoltageEntry(${idx}, ${eIdx})" class="text-rose-600 hover:bg-rose-100 p-1.5 rounded-lg" title="Remove Reading">
+                                        <i class="fa-solid fa-trash-can"></i>
+                                    </button>
+                                ` : ''}
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-4">
+                                <div class="flex items-center gap-2">
+                                    <span class="text-[11px] font-bold text-slate-600">Phase:</span>
+                                    ${['Single Phase', '3-Phase'].map(ph => `
+                                        <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer text-xs font-semibold ${entry.phase === ph ? 'border-blue-500 bg-blue-50 text-blue-900' : 'border-slate-300 bg-white text-slate-700'}">
+                                            <input type="checkbox" ${entry.phase === ph ? 'checked' : ''} onchange="toggleVoltageExclusive(${idx}, ${eIdx}, 'phase', '${ph}')" class="rounded text-blue-600">
+                                            <span>${ph}</span>
+                                        </label>
+                                    `).join('')}
+                                </div>
+                            </div>
+
+                            <div class="space-y-1">
+                                <div class="text-[11px] font-bold text-slate-600">Rated Voltage *</div>
+                                <div class="flex flex-wrap gap-1.5">
+                                    ${RATED_VOLTAGES.map(rv => `
+                                        <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer text-xs font-mono font-bold ${entry.ratedVoltage === rv ? 'border-blue-500 bg-blue-50 text-blue-900' : 'border-slate-300 bg-white text-slate-700'}">
+                                            <input type="checkbox" ${entry.ratedVoltage === rv ? 'checked' : ''} onchange="toggleVoltageExclusive(${idx}, ${eIdx}, 'ratedVoltage', '${rv}')" class="rounded text-blue-600">
+                                            <span>${rv}</span>
+                                        </label>
+                                    `).join('')}
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <div>
+                                    <label class="block text-[11px] font-bold text-slate-600 mb-1">L1-L2 (Volts) *</label>
+                                    <input type="text" inputmode="decimal" value="${esc(entry.l1l2 || '')}" oninput="updateVoltageEntry(${idx}, ${eIdx}, 'l1l2', this.value)" placeholder="e.g., 208" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs">
+                                </div>
+                                <div>
+                                    <label class="block text-[11px] font-bold text-slate-600 mb-1">L2-L3 (Volts)</label>
+                                    <input type="text" inputmode="decimal" value="${esc(entry.l2l3 || '')}" oninput="updateVoltageEntry(${idx}, ${eIdx}, 'l2l3', this.value)" placeholder="e.g., 209" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs">
+                                </div>
+                                <div>
+                                    <label class="block text-[11px] font-bold text-slate-600 mb-1">L1-L3 (Volts)</label>
+                                    <input type="text" inputmode="decimal" value="${esc(entry.l1l3 || '')}" oninput="updateVoltageEntry(${idx}, ${eIdx}, 'l1l3', this.value)" placeholder="e.g., 208" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs">
+                                </div>
+                            </div>
+                        </div>
+                    `).join('')}
+                    <button type="button" onclick="addVoltageEntry(${idx})" class="px-3 py-1.5 rounded-xl border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 font-bold text-xs">
+                        <i class="fa-solid fa-plus mr-1"></i>Add Another Reading
+                    </button>
+                </div>
+            `;
+        } else if (type === 'amperage') {
+            bodyHtml = `
+                <div class="${isNa ? 'opacity-50 pointer-events-none' : ''} space-y-3">
+                    ${(item.amperageEntries || []).map((entry, eIdx) => `
+                        <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
+                                    <label class="text-[11px] font-bold text-slate-600">Component:</label>
+                                    <select onchange="updateAmperageEntry(${idx}, ${eIdx}, 'component', this.value, true)" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold">
+                                        ${COMPONENT_OPTIONS.map(opt => `<option value="${esc(opt)}" ${entry.component === opt ? 'selected' : ''}>${esc(opt)}</option>`).join('')}
+                                    </select>
+                                    ${entry.component === 'Other' ? `
+                                        <input type="text" value="${esc(entry.componentOther || '')}" oninput="updateAmperageEntry(${idx}, ${eIdx}, 'componentOther', this.value)" placeholder="Specify component..." class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs w-44">
+                                    ` : ''}
+                                </div>
+                                ${(item.amperageEntries || []).length > 1 ? `
+                                    <button type="button" onclick="deleteAmperageEntry(${idx}, ${eIdx})" class="text-rose-600 hover:bg-rose-100 p-1.5 rounded-lg" title="Remove Reading">
+                                        <i class="fa-solid fa-trash-can"></i>
+                                    </button>
+                                ` : ''}
+                            </div>
+
+                            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                <div>
+                                    <label class="block text-[11px] font-bold text-slate-600 mb-1">FLA (Amps) *</label>
+                                    <input type="text" inputmode="decimal" value="${esc(entry.fla || '')}" oninput="updateAmperageEntry(${idx}, ${eIdx}, 'fla', this.value)" placeholder="Nameplate" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs">
+                                </div>
+                                <div>
+                                    <label class="block text-[11px] font-bold text-slate-600 mb-1">L1 (Amps) *</label>
+                                    <input type="text" inputmode="decimal" value="${esc(entry.l1 || '')}" oninput="updateAmperageEntry(${idx}, ${eIdx}, 'l1', this.value)" placeholder="Actual" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs">
+                                </div>
+                                <div>
+                                    <label class="block text-[11px] font-bold text-slate-600 mb-1">L2 (Amps)</label>
+                                    <input type="text" inputmode="decimal" value="${esc(entry.l2 || '')}" oninput="updateAmperageEntry(${idx}, ${eIdx}, 'l2', this.value)" placeholder="Actual" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs">
+                                </div>
+                                <div>
+                                    <label class="block text-[11px] font-bold text-slate-600 mb-1">L3 (Amps)</label>
+                                    <input type="text" inputmode="decimal" value="${esc(entry.l3 || '')}" oninput="updateAmperageEntry(${idx}, ${eIdx}, 'l3', this.value)" placeholder="Actual" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs">
+                                </div>
+                            </div>
+                        </div>
+                    `).join('')}
+                    <button type="button" onclick="addAmperageEntry(${idx})" class="px-3 py-1.5 rounded-xl border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 font-bold text-xs">
+                        <i class="fa-solid fa-plus mr-1"></i>Add Another Reading
+                    </button>
+                </div>
+            `;
+        } else if (type === 'fuel') {
+            const selected = new Set(item.fuelTypes || []);
+            bodyHtml = `
+                <div class="${isNa ? 'opacity-50 pointer-events-none' : ''} space-y-2.5">
+                    <div class="flex flex-wrap gap-2">
+                        ${FUEL_TYPE_OPTIONS.map(opt => `
+                            <label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl border cursor-pointer text-xs font-semibold ${selected.has(opt) ? 'border-blue-500 bg-blue-50 text-blue-900' : 'border-slate-300 bg-slate-50 text-slate-700'}">
+                                <input type="checkbox" ${selected.has(opt) ? 'checked' : ''} onchange="toggleMultiCheck(${idx}, 'fuelTypes', '${esc(opt)}', this.checked)" class="rounded text-blue-600">
+                                <span>${esc(opt)}</span>
+                            </label>
+                        `).join('')}
+                    </div>
+                    ${selected.has('Other') ? `
+                        <input type="text" value="${esc(item.fuelOther || '')}" oninput="localUnit.checklist[${idx}].fuelOther=this.value; clearItemError(${idx}); markDirty();" placeholder="Specify other fuel type..." class="w-full sm:w-80 rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                    ` : ''}
+                </div>
+            `;
+        } else if (type === 'controls') {
+            const selected = new Set(item.controlTypes || []);
+            bodyHtml = `
+                <div class="${isNa ? 'opacity-50 pointer-events-none' : ''} space-y-2.5">
+                    <div class="flex flex-wrap gap-2">
+                        ${CONTROL_TYPE_OPTIONS.map(opt => `
+                            <label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl border cursor-pointer text-xs font-semibold ${selected.has(opt) ? 'border-blue-500 bg-blue-50 text-blue-900' : 'border-slate-300 bg-slate-50 text-slate-700'}">
+                                <input type="checkbox" ${selected.has(opt) ? 'checked' : ''} onchange="toggleMultiCheck(${idx}, 'controlTypes', '${esc(opt)}', this.checked)" class="rounded text-blue-600">
+                                <span>${esc(opt)}</span>
+                            </label>
+                        `).join('')}
+                    </div>
+                    ${selected.has('Other') ? `
+                        <input type="text" value="${esc(item.controlOther || '')}" oninput="localUnit.checklist[${idx}].controlOther=this.value; clearItemError(${idx}); markDirty();" placeholder="Specify other control type..." class="w-full sm:w-80 rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                    ` : ''}
+                </div>
+            `;
+        } else if (type === 'tempDiff') {
+            bodyHtml = `
+                <div class="${isNa ? 'opacity-50 pointer-events-none' : ''} space-y-3">
+                    ${(item.tempEntries || []).map((entry, eIdx) => {
+                        const isShSc = entry.type === 'Superheat / Subcool';
+                        const lbl1 = isShSc ? 'Line Temp (°F) *' : 'Return Temp (°F) *';
+                        const lbl2 = isShSc ? 'Saturation Temp (°F) *' : 'Supply Temp (°F) *';
+                        const lblDiff = isShSc ? 'Difference (°F)' : 'Delta T (°F)';
+                        return `
+                            <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <div class="flex items-center gap-2">
+                                        <label class="text-[11px] font-bold text-slate-600">Measurement:</label>
+                                        <select onchange="updateTempEntry(${idx}, ${eIdx}, 'type', this.value, true)" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold">
+                                            ${TEMP_DIFF_OPTIONS.map(opt => `<option value="${esc(opt)}" ${entry.type === opt ? 'selected' : ''}>${esc(opt)}</option>`).join('')}
+                                        </select>
+                                    </div>
+                                    ${(item.tempEntries || []).length > 1 ? `
+                                        <button type="button" onclick="deleteTempEntry(${idx}, ${eIdx})" class="text-rose-600 hover:bg-rose-100 p-1.5 rounded-lg" title="Remove Reading">
+                                            <i class="fa-solid fa-trash-can"></i>
+                                        </button>
+                                    ` : ''}
+                                </div>
+
+                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                    <div>
+                                        <label class="block text-[11px] font-bold text-slate-600 mb-1">${lbl1}</label>
+                                        <input type="text" inputmode="decimal" value="${esc(entry.val1 || '')}" oninput="updateTempEntry(${idx}, ${eIdx}, 'val1', this.value)" placeholder="°F" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs">
+                                    </div>
+                                    <div>
+                                        <label class="block text-[11px] font-bold text-slate-600 mb-1">${lbl2}</label>
+                                        <input type="text" inputmode="decimal" value="${esc(entry.val2 || '')}" oninput="updateTempEntry(${idx}, ${eIdx}, 'val2', this.value)" placeholder="°F" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs">
+                                    </div>
+                                    <div>
+                                        <label class="block text-[11px] font-bold text-slate-600 mb-1">${lblDiff}</label>
+                                        <input id="temp-diff-${idx}-${eIdx}" type="text" readonly value="${esc(entry.diff || '')}" placeholder="Auto" class="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-mono font-extrabold text-blue-700 text-xs">
+                                    </div>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                    <button type="button" onclick="addTempEntry(${idx})" class="px-3 py-1.5 rounded-xl border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 font-bold text-xs">
+                        <i class="fa-solid fa-plus mr-1"></i>Add Another Temp Reading
+                    </button>
+                </div>
+            `;
+        } else if (type === 'combustion') {
+            const r = item.readings || {};
+            bodyHtml = `
+                <div class="${isNa ? 'opacity-50 pointer-events-none' : ''} grid grid-cols-2 sm:grid-cols-5 gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                    <div>
+                        <label class="block text-[11px] font-bold text-slate-600 mb-1">O₂ (%)</label>
+                        <input type="text" inputmode="decimal" value="${esc(r.o2 || '')}" oninput="updateCombustionField(${idx}, 'o2', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-slate-600 mb-1">CO₂ (%)</label>
+                        <input type="text" inputmode="decimal" value="${esc(r.co2 || '')}" oninput="updateCombustionField(${idx}, 'co2', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-slate-600 mb-1">CO (ppm)</label>
+                        <input type="text" inputmode="decimal" value="${esc(r.co || '')}" oninput="updateCombustionField(${idx}, 'co', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-slate-600 mb-1">Stack Temp (°F)</label>
+                        <input type="text" inputmode="decimal" value="${esc(r.stackTemp || '')}" oninput="updateCombustionField(${idx}, 'stackTemp', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-slate-600 mb-1">Efficiency (%)</label>
+                        <input type="text" inputmode="decimal" value="${esc(r.efficiency || '')}" oninput="updateCombustionField(${idx}, 'efficiency', this.value)" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono">
+                    </div>
+                </div>
+            `;
+        } else if (item.Task_Group_Mode === 'Individual_Reading' || item.Reading_Label) {
+            bodyHtml = `
+                <div class="${isNa ? 'opacity-50 pointer-events-none' : ''} flex flex-wrap items-center gap-2 text-xs">
+                    <label class="font-bold text-slate-700">${esc(item.Reading_Label || 'Reading')}:</label>
+                    <input type="text" value="${esc(item.reading || '')}" oninput="localUnit.checklist[${idx}].reading=this.value; clearItemError(${idx}); markDirty();" placeholder="Enter reading..." class="rounded-xl border border-slate-300 px-3 py-1.5 font-mono w-44">
+                    ${item.Reading_Unit ? `<span class="text-slate-500 font-semibold">${esc(item.Reading_Unit)}</span>` : ''}
+                </div>
+            `;
+        }
+
+        const requirePhoto = (type === 'combustion' && (item.status === 'Pass' || item.status === 'Fail'))
+            || (isFail && photoReqOnFail);
+
+        const showPhotoUploader = (type !== 'fuel' && type !== 'controls');
+
+        return `
+            <div id="task-card-${esc(item.id)}" class="bg-white rounded-2xl border ${borderCls} shadow-sm p-4 sm:p-5 space-y-3 text-xs transition">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div class="space-y-1 flex-1 min-w-[200px]">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-sm font-extrabold text-slate-900">${esc(item.Task_Description)}</span>
+                            ${showOilBadge ? '<span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">Oil</span>' : ''}
+                            ${type === 'combustion' ? '<span class="px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-[10px] font-bold">Photo Required for Pass &amp; Fail</span>' : ''}
+                        </div>
+                    </div>
+                    ${statusControl}
+                </div>
+
+                ${errMsg ? `
+                    <div class="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold text-[11px]">
+                        <i class="fa-solid fa-circle-exclamation mr-1"></i>${esc(errMsg)}
+                    </div>
+                ` : ''}
+
+                ${bodyHtml}
+
+                <div class="pt-1">
+                    <input type="text" value="${esc(item.notes || '')}" oninput="localUnit.checklist[${idx}].notes=this.value; clearItemError(${idx}); markDirty();"
+                        placeholder="${isFail ? 'Required: describe deficiency / failure details...' : 'Optional notes...'}"
+                        class="w-full rounded-xl border ${isFail && !String(item.notes || '').trim() ? 'border-rose-300 bg-rose-50/40' : 'border-slate-200 bg-slate-50/50'} px-3 py-2 text-xs">
+                </div>
+
+                ${showPhotoUploader ? renderTaskPhotos(item, idx, requirePhoto) : ''}
+            </div>
+        `;
     }
 
-    async function flushSave(showNotify = false) {
-        clearTimeout(saveTimer);
-        if (!currentWo) return;
-        try {
-            await db.collection('workOrders').doc(currentWo.id).update({
-                status: currentWo.status,
-                unitInspections: currentWo.unitInspections,
-                updatedAt: new Date().toISOString()
-            });
-            isDirty = false;
-            if (showNotify) showToast('Inspection progress saved to Firebase.', 'success');
-        } catch (err) {
-            console.error(err);
-            showToast('Failed to save progress.', 'error');
+    /* =====================================================================
+       TASK INTERACTION HANDLERS
+       ===================================================================== */
+    function clearItemError(idx) {
+        const item = localUnit?.checklist?.[idx];
+        if (item && validationErrors.has(item.id)) {
+            validationErrors.delete(item.id);
         }
     }
 
-    function setItemStatus(idx, val) {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        unit.checklist[idx].status = val;
-        scheduleSave();
-        renderInspectionView();
+    function setTaskStatus(idx, status) {
+        const item = localUnit.checklist[idx];
+        if (!item) return;
+        item.status = (item.status === status) ? '' : status;
+        clearItemError(idx);
+        markDirty();
+        renderInspectPage();
     }
 
-    function setItemReading(idx, val) {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        unit.checklist[idx].reading = val;
-        scheduleSave();
+    function toggleTaskNa(idx) {
+        const item = localUnit.checklist[idx];
+        if (!item) return;
+        item.status = item.status === 'N/A' ? '' : 'N/A';
+        clearItemError(idx);
+        markDirty();
+        renderInspectPage();
     }
 
-    function setCombustionField(idx, key, val) {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        if (!unit.checklist[idx].readings) unit.checklist[idx].readings = {};
-        unit.checklist[idx].readings[key] = val;
-        scheduleSave();
+    function toggleMultiCheck(idx, field, val, checked) {
+        const item = localUnit.checklist[idx];
+        if (!item) return;
+        const arr = Array.isArray(item[field]) ? item[field] : [];
+        if (checked && !arr.includes(val)) arr.push(val);
+        else if (!checked) item[field] = arr.filter(x => x !== val);
+        else item[field] = arr;
+        clearItemError(idx);
+        markDirty();
+        renderInspectPage();
     }
 
-    function setItemNotes(idx, val) {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        unit.checklist[idx].notes = val;
-        scheduleSave();
+    // Voltage handlers
+    function addVoltageEntry(idx) {
+        localUnit.checklist[idx].voltageEntries.push({
+            component: 'Outdoor Disconnect', componentOther: '', phase: '', ratedVoltage: '', l1l2: '', l2l3: '', l1l3: ''
+        });
+        markDirty();
+        renderInspectPage();
     }
 
-    function updateHvacField(key, val) {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        unit.hvacReadings[key] = val;
-        scheduleSave();
+    function deleteVoltageEntry(idx, eIdx) {
+        localUnit.checklist[idx].voltageEntries.splice(eIdx, 1);
+        markDirty();
+        renderInspectPage();
     }
 
-    function updateTempDiff(key, val) {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        unit.hvacReadings[key] = val;
-        const ret = parseFloat(unit.hvacReadings.returnTemp);
-        const sup = parseFloat(unit.hvacReadings.supplyTemp);
-        if (!isNaN(ret) && !isNaN(sup)) {
-            const diff = Math.abs(ret - sup).toFixed(1);
-            unit.hvacReadings.deltaT = `${diff} °F`;
-            const dtEl = document.getElementById('hvac-delta-t');
-            if (dtEl) dtEl.value = unit.hvacReadings.deltaT;
-        }
-        scheduleSave();
+    function updateVoltageEntry(idx, eIdx, field, val, rerender = false) {
+        localUnit.checklist[idx].voltageEntries[eIdx][field] = val;
+        clearItemError(idx);
+        markDirty();
+        if (rerender) renderInspectPage();
     }
 
-    function toggleControlType(ctrl, checked) {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        const list = new Set(unit.hvacReadings.controlTypes || []);
-        if (checked) list.add(ctrl);
-        else list.delete(ctrl);
-        unit.hvacReadings.controlTypes = Array.from(list);
-        scheduleSave();
-        renderInspectionView();
+    function toggleVoltageExclusive(idx, eIdx, field, val) {
+        const entry = localUnit.checklist[idx].voltageEntries[eIdx];
+        entry[field] = (entry[field] === val) ? '' : val;
+        clearItemError(idx);
+        markDirty();
+        renderInspectPage();
     }
 
-    function addExtraReading() {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        unit.extraReadings.push({ id: uid('rd'), label: '', value: '', unit: '' });
-        scheduleSave();
-        renderInspectionView();
+    // Amperage handlers
+    function addAmperageEntry(idx) {
+        localUnit.checklist[idx].amperageEntries.push({
+            component: 'Blower Motor', componentOther: '', fla: '', l1: '', l2: '', l3: ''
+        });
+        markDirty();
+        renderInspectPage();
     }
 
-    function updateExtraReading(rIdx, field, val) {
-        const unit = getActiveUnit();
-        if (!unit || !unit.extraReadings[rIdx]) return;
-        unit.extraReadings[rIdx][field] = val;
-        scheduleSave();
+    function deleteAmperageEntry(idx, eIdx) {
+        localUnit.checklist[idx].amperageEntries.splice(eIdx, 1);
+        markDirty();
+        renderInspectPage();
     }
 
-    function deleteExtraReading(rIdx) {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        unit.extraReadings.splice(rIdx, 1);
-        scheduleSave();
-        renderInspectionView();
+    function updateAmperageEntry(idx, eIdx, field, val, rerender = false) {
+        localUnit.checklist[idx].amperageEntries[eIdx][field] = val;
+        clearItemError(idx);
+        markDirty();
+        if (rerender) renderInspectPage();
     }
 
-    function updateUnitNotes(val) {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        unit.unitNotes = val;
-        scheduleSave();
+    // Temp Diff handlers
+    function addTempEntry(idx) {
+        localUnit.checklist[idx].tempEntries.push({
+            type: 'Evaporator', val1: '', val2: '', diff: ''
+        });
+        markDirty();
+        renderInspectPage();
+    }
+
+    function deleteTempEntry(idx, eIdx) {
+        localUnit.checklist[idx].tempEntries.splice(eIdx, 1);
+        markDirty();
+        renderInspectPage();
+    }
+
+    function updateTempEntry(idx, eIdx, field, val, rerender = false) {
+        const entry = localUnit.checklist[idx].tempEntries[eIdx];
+        entry[field] = val;
+        const n1 = parseFloat(entry.val1);
+        const n2 = parseFloat(entry.val2);
+        entry.diff = (Number.isFinite(n1) && Number.isFinite(n2)) ? `${Math.abs(n1 - n2).toFixed(1)}` : '';
+        const diffEl = document.getElementById(`temp-diff-${idx}-${eIdx}`);
+        if (diffEl) diffEl.value = entry.diff;
+        clearItemError(idx);
+        markDirty();
+        if (rerender) renderInspectPage();
+    }
+
+    function updateCombustionField(idx, field, val) {
+        if (!localUnit.checklist[idx].readings) localUnit.checklist[idx].readings = {};
+        localUnit.checklist[idx].readings[field] = val;
+        clearItemError(idx);
+        markDirty();
     }
 
     /* =====================================================================
-       IMAGE COMPRESSION & PHOTO HANDLERS
+       PHOTO COMPRESSION & UPLOADS
        ===================================================================== */
-    function compressImageToDataUrl(file, maxDim = 800, quality = 0.68) {
+    function compressImageToDataUrl(file, maxDim = 900, quality = 0.72) {
         return new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = (e) => {
@@ -767,259 +862,373 @@
         });
     }
 
-    async function addTaskPhoto(event, idx) {
+    async function handleTaskPhotoUpload(event, idx) {
         const file = event.target.files?.[0];
         event.target.value = '';
         if (!file) return;
         try {
             const dataUrl = await compressImageToDataUrl(file);
-            const unit = getActiveUnit();
-            unit.checklist[idx].photos.push(dataUrl);
-            scheduleSave();
-            renderInspectionView();
+            localUnit.checklist[idx].photos.push(dataUrl);
+            clearItemError(idx);
+            markDirty();
+            renderInspectPage();
         } catch {
             showToast('Could not process photo.', 'error');
         }
     }
 
     function deleteTaskPhoto(idx, pIdx) {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        unit.checklist[idx].photos.splice(pIdx, 1);
-        scheduleSave();
-        renderInspectionView();
+        localUnit.checklist[idx].photos.splice(pIdx, 1);
+        markDirty();
+        renderInspectPage();
     }
 
-    async function addExtraPhoto(event) {
+    async function handleExtraPhotoUpload(event) {
         const file = event.target.files?.[0];
         event.target.value = '';
         if (!file) return;
         try {
             const dataUrl = await compressImageToDataUrl(file);
-            const unit = getActiveUnit();
-            unit.extraPhotos.push({ id: uid('ph'), caption: '', dataUrl });
-            scheduleSave();
-            renderInspectionView();
+            localUnit.extraPhotos.push({ id: uid('ph'), dataUrl, caption: '' });
+            markDirty();
+            renderInspectPage();
         } catch {
             showToast('Could not process photo.', 'error');
         }
     }
 
-    function updateExtraPhotoCaption(pIdx, val) {
-        const unit = getActiveUnit();
-        if (!unit || !unit.extraPhotos[pIdx]) return;
-        unit.extraPhotos[pIdx].caption = val;
-        scheduleSave();
+    function deleteExtraPhoto(pIdx) {
+        localUnit.extraPhotos.splice(pIdx, 1);
+        markDirty();
+        renderInspectPage();
     }
 
-    function deleteExtraPhoto(pIdx) {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        unit.extraPhotos.splice(pIdx, 1);
-        scheduleSave();
-        renderInspectionView();
+    function viewUnitPhoto(title, dataUrl) {
+        openModal(
+            title,
+            `<img src="${dataUrl}" alt="${esc(title)}" class="w-full rounded-xl border border-slate-200">`,
+            `<button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>`,
+            'max-w-xl'
+        );
     }
 
     /* =====================================================================
-       COMPLETE UNIT & SYNC DEFICIENCIES
+       VALIDATION, SAVE & COMPLETE UNIT
        ===================================================================== */
-    async function completeActiveUnit() {
-        const unit = getActiveUnit();
-        if (!unit) return;
+    function validateChecklist() {
+        const errors = new Map();
 
-        showValidation = true;
-        const firstBadIdx = (unit.checklist || []).findIndex(item => getItemValidationIssues(item).length > 0);
-        if (firstBadIdx !== -1) {
-            renderInspectionView();
-            const card = document.getElementById(`chk-card-${firstBadIdx}`);
-            if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            showToast('Please complete all highlighted checklist fields before finishing this unit.', 'error');
+        localUnit.checklist.forEach(item => {
+            const type = getTaskCardType(item);
+            const st = item.status || '';
+
+            if (type === 'fuel') {
+                if (st === 'N/A') return;
+                const sel = item.fuelTypes || [];
+                if (sel.length === 0) {
+                    errors.set(item.id, 'Select at least one Fuel Type or mark N/A.');
+                } else if (sel.includes('Other') && !String(item.fuelOther || '').trim()) {
+                    errors.set(item.id, 'Specify the "Other" fuel type.');
+                }
+                return;
+            }
+
+            if (type === 'controls') {
+                if (st === 'N/A') return;
+                const sel = item.controlTypes || [];
+                if (sel.length === 0) {
+                    errors.set(item.id, 'Select at least one Control Type or mark N/A.');
+                } else if (sel.includes('Other') && !String(item.controlOther || '').trim()) {
+                    errors.set(item.id, 'Specify the "Other" control type.');
+                }
+                return;
+            }
+
+            if (!st) {
+                errors.set(item.id, 'Select Pass, Fail, or N/A.');
+                return;
+            }
+
+            if (st === 'N/A') return;
+
+            if (st === 'Fail' && !String(item.notes || '').trim()) {
+                errors.set(item.id, 'Notes are required when marked Fail.');
+                return;
+            }
+
+            const photoReqOnFail = String(item.Requires_Photo_On_Fail || '').toLowerCase() === 'yes';
+            if (st === 'Fail' && photoReqOnFail && (item.photos || []).length === 0) {
+                errors.set(item.id, 'A photo is required when this task is marked Fail.');
+                return;
+            }
+
+            if (type === 'combustion') {
+                if ((item.photos || []).length === 0) {
+                    errors.set(item.id, 'A combustion printout/analyzer photo is mandatory for Pass and Fail.');
+                    return;
+                }
+            } else if (type === 'voltage') {
+                for (const e of (item.voltageEntries || [])) {
+                    if (!e.ratedVoltage) {
+                        errors.set(item.id, 'Select a Rated Voltage for every Voltage reading.');
+                        return;
+                    }
+                    if (!String(e.l1l2 || '').trim()) {
+                        errors.set(item.id, 'Enter the L1-L2 voltage reading.');
+                        return;
+                    }
+                    if (e.component === 'Other' && !String(e.componentOther || '').trim()) {
+                        errors.set(item.id, 'Specify the "Other" component name.');
+                        return;
+                    }
+                }
+            } else if (type === 'amperage') {
+                for (const e of (item.amperageEntries || [])) {
+                    if (!String(e.fla || '').trim()) {
+                        errors.set(item.id, 'Enter FLA for every Amperage reading.');
+                        return;
+                    }
+                    if (!String(e.l1 || '').trim() && !String(e.l2 || '').trim() && !String(e.l3 || '').trim()) {
+                        errors.set(item.id, 'Enter at least one actual amperage reading (L1, L2, or L3).');
+                        return;
+                    }
+                    if (e.component === 'Other' && !String(e.componentOther || '').trim()) {
+                        errors.set(item.id, 'Specify the "Other" component name.');
+                        return;
+                    }
+                }
+            } else if (type === 'tempDiff') {
+                for (const e of (item.tempEntries || [])) {
+                    if (!String(e.val1 || '').trim() || !String(e.val2 || '').trim()) {
+                        errors.set(item.id, 'Enter both temperature values to calculate the difference.');
+                        return;
+                    }
+                }
+            } else if (item.Task_Group_Mode === 'Individual_Reading' && !String(item.reading || '').trim()) {
+                errors.set(item.id, `Enter a reading for ${item.Reading_Label || 'this task'}.`);
+                return;
+            }
+        });
+
+        return errors;
+    }
+
+    async function saveUnitProgress(markComplete = false) {
+        const now = new Date().toISOString();
+        if (markComplete) {
+            localUnit.completed = true;
+            localUnit.completedBy = window.currentUserProfile?.name || 'Technician';
+            localUnit.completedAt = now;
+        }
+
+        const updatedUnits = (currentWo.unitInspections || []).map(u =>
+            u.eqId === activeEqId ? localUnit : u
+        );
+
+        const nextWoStatus = (currentWo.status === 'Open') ? 'In Progress' : currentWo.status;
+
+        try {
+            await db.collection('workOrders').doc(currentWo.id).update({
+                unitInspections: updatedUnits,
+                status: nextWoStatus,
+                updatedAt: now
+            });
+            currentWo.unitInspections = updatedUnits;
+            currentWo.status = nextWoStatus;
+            hasUnsavedChanges = false;
+            const badge = document.getElementById('unsaved-badge');
+            if (badge) badge.classList.add('hidden');
+            if (!markComplete) showToast('Progress saved.', 'success');
+            return true;
+        } catch (err) {
+            console.error(err);
+            showToast(err.message || 'Failed to save progress.', 'error');
+            return false;
+        }
+    }
+
+    async function syncDeficienciesForUnit() {
+        const now = new Date().toISOString();
+        const customerSite = currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey;
+        const batch = db.batch();
+        let failCount = 0;
+
+        localUnit.checklist.forEach(item => {
+            if (item.status === 'Fail') {
+                failCount++;
+                const defDocId = `${currentWo.id}__${localUnit.eqId}__${item.id}`.replace(/[\/\\.#$\[\]\s]+/g, '_').slice(0, 120);
+                batch.set(db.collection('deficiencies').doc(defDocId), {
+                    woId: currentWo.id,
+                    woNumber: currentWo.woNumber,
+                    siteKey: currentWo.siteKey,
+                    customerSite,
+                    eqId: localUnit.eqId,
+                    equipmentTag: localUnit.equipmentTag,
+                    equipmentType: localUnit.equipmentType,
+                    taskId: item.id,
+                    taskDescription: item.Task_Description,
+                    notes: item.notes || '',
+                    photos: item.photos || [],
+                    status: 'Open',
+                    reportedBy: window.currentUserProfile?.name || 'Technician',
+                    reportedAt: now
+                }, { merge: true });
+            }
+        });
+
+        if (failCount > 0) await batch.commit();
+    }
+
+    async function completeUnitInspection() {
+        validationErrors = validateChecklist();
+        if (validationErrors.size > 0) {
+            renderInspectPage();
+            const firstId = validationErrors.keys().next().value;
+            const el = document.getElementById(`task-card-${firstId}`);
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            showToast(`Please complete ${validationErrors.size} highlighted item(s) before finishing.`, 'error');
             return;
         }
 
-        unit.completed = true;
-        unit.completedAt = new Date().toISOString();
-        unit.completedBy = window.currentUserProfile?.name || 'Technician';
+        const saved = await saveUnitProgress(true);
+        if (!saved) return;
 
         try {
-            const batch = db.batch();
-            (unit.checklist || []).forEach(item => {
-                const defId = `${currentWo.id}__${unit.eqId}__${item.id}`.replace(/[\/\\.#$\[\]\s]+/g, '_');
-                const ref = db.collection('deficiencies').doc(defId);
-                if (item.status === 'Fail') {
-                    batch.set(ref, {
-                        woId: currentWo.id,
-                        woNumber: currentWo.woNumber,
-                        siteKey: currentWo.siteKey,
-                        customerSite: currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey,
-                        eqId: unit.eqId,
-                        equipmentTag: unit.equipmentTag,
-                        equipmentType: unit.equipmentType,
-                        taskDescription: item.Task_Description,
-                        notes: item.notes || '',
-                        photos: item.photos || [],
-                        reportedBy: unit.completedBy,
-                        reportedAt: unit.completedAt,
-                        status: 'Open'
-                    }, { merge: true });
-                } else {
-                    batch.delete(ref);
-                }
-            });
-            await batch.commit();
+            await syncDeficienciesForUnit();
         } catch (err) {
-            console.warn('Deficiency queue sync warning:', err);
+            console.error('Deficiency sync error:', err);
         }
 
-        await flushSave(false);
-        showValidation = false;
-        showToast(`${unit.equipmentTag} marked complete!`, 'success');
-
-        const nextIncomplete = getSortedUnits(currentWo.unitInspections).find(u => !u.completed);
-        if (nextIncomplete) {
-            activeEqId = nextIncomplete.eqId;
-            window.history.replaceState({}, '', `inspect.html?wo=${encodeURIComponent(activeWoId)}&eq=${encodeURIComponent(activeEqId)}`);
-        }
-        renderInspectionView();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-
-    async function reopenUnit() {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        unit.completed = false;
-        await flushSave(false);
-        showToast(`${unit.equipmentTag} reopened for editing.`, 'info');
-        renderInspectionView();
+        showToast(`${localUnit.equipmentTag} inspection completed!`, 'success');
+        window.location.href = `workorder.html?id=${encodeURIComponent(currentWo.id)}`;
     }
 
     /* =====================================================================
-       EQUIPMENT CHANGE QUEUE SUBMISSION (WITH DATA PLATE PHOTO)
+       REPORT EQUIPMENT CHANGE MODAL (SUBMITS TO CHANGE QUEUE)
        ===================================================================== */
-    function openEquipmentChangeModal() {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        const eq = siteEquipment.find(e => e.id === unit.eqId || e.Equipment_ID === unit.equipmentTag) || {};
+    function openReportChangeModal() {
+        const eq = currentEquipment || {};
         pendingChangePlatePhoto = '';
 
         const body = `
-            <div class="space-y-3 text-xs">
-                <p class="text-slate-600">Submit corrected unit details for <strong>${esc(unit.equipmentTag)}</strong>. Office Admins will review and approve this update in the Change Queue.</p>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                        <label class="block font-bold text-slate-700 mb-1">Manufacturer</label>
-                        <input id="chg-make" type="text" value="${esc(eq.Manufacturer || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Manufacturer</label>
+                    <input id="rc-make" type="text" value="${esc(eq.Manufacturer || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Model #</label>
+                    <input id="rc-model" type="text" value="${esc(eq.Model || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Serial #</label>
+                    <input id="rc-serial" type="text" value="${esc(eq.Serial || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Location</label>
+                    <input id="rc-location" type="text" value="${esc(eq.Location || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Filter Size</label>
+                    <input id="rc-fsize" type="text" value="${esc(eq.Filter_1_Size_Type || eq.Filter_Size || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Filter Qty</label>
+                    <input id="rc-fqty" type="text" value="${esc(eq.Filter_1_Qty || eq.Filter_Qty || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Belt Size</label>
+                    <input id="rc-bsize" type="text" value="${esc(eq.Belt_1_Size || eq.Belt_Size || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Belt Qty</label>
+                    <input id="rc-bqty" type="text" value="${esc(eq.Belt_1_Qty || eq.Belt_Qty || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div class="sm:col-span-2">
+                    <label class="block font-bold text-slate-700 mb-1">Unit Data Plate Photo (Optional)</label>
+                    <input type="file" accept="image/*" capture="environment" onchange="handleChangePlateUpload(event)" class="w-full text-[11px] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-900 file:text-white file:font-bold">
+                    <div id="rc-photo-wrap" class="hidden mt-2 flex items-center gap-3 p-2 rounded-xl bg-slate-50 border border-slate-200">
+                        <img id="rc-photo-img" src="" alt="Data Plate" class="w-16 h-16 rounded-lg object-cover border border-slate-200">
+                        <span class="flex-1 text-[11px] text-slate-600">Data plate photo ready to submit.</span>
+                        <button type="button" onclick="pendingChangePlatePhoto=''; document.getElementById('rc-photo-wrap').classList.add('hidden');" class="px-2 py-1 rounded bg-rose-100 text-rose-700 font-bold">Remove</button>
                     </div>
-                    <div>
-                        <label class="block font-bold text-slate-700 mb-1">Model #</label>
-                        <input id="chg-model" type="text" value="${esc(eq.Model || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
-                    </div>
-                    <div>
-                        <label class="block font-bold text-slate-700 mb-1">Serial #</label>
-                        <input id="chg-serial" type="text" value="${esc(eq.Serial || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
-                    </div>
-                    <div>
-                        <label class="block font-bold text-slate-700 mb-1">Location</label>
-                        <input id="chg-loc" type="text" value="${esc(eq.Location || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                    </div>
-                    <div>
-                        <label class="block font-bold text-slate-700 mb-1">Filter Size</label>
-                        <input id="chg-fsize" type="text" value="${esc(eq.Filter_Size || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                    </div>
-                    <div>
-                        <label class="block font-bold text-slate-700 mb-1">Filter Qty</label>
-                        <input id="chg-fqty" type="text" value="${esc(eq.Filter_Qty || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                    </div>
-                    <div>
-                        <label class="block font-bold text-slate-700 mb-1">Belt Size</label>
-                        <input id="chg-bsize" type="text" value="${esc(eq.Belt_Size || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                    </div>
-                    <div>
-                        <label class="block font-bold text-slate-700 mb-1">Belt Qty</label>
-                        <input id="chg-bqty" type="text" value="${esc(eq.Belt_Qty || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                    </div>
-                    <div class="sm:col-span-2">
-                        <label class="block font-bold text-slate-700 mb-1">Unit Data Plate Photo (Optional)</label>
-                        <input type="file" accept="image/*" capture="environment" onchange="handleChangePlatePhoto(event)" class="w-full text-[11px] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-900 file:text-white file:font-bold">
-                        <img id="chg-plate-preview" src="" alt="Preview" class="hidden mt-2 w-24 h-24 rounded-lg object-cover border border-slate-200">
-                    </div>
-                    <div class="sm:col-span-2">
-                        <label class="block font-bold text-slate-700 mb-1">Reason / Tech Note</label>
-                        <input id="chg-note" type="text" placeholder="e.g., Replaced motor, updated belt size on unit" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                    </div>
+                </div>
+                <div class="sm:col-span-2">
+                    <label class="block font-bold text-slate-700 mb-1">Technician Note</label>
+                    <textarea id="rc-note" rows="2" placeholder="Explain what changed on this unit..." class="w-full rounded-xl border border-slate-300 p-2.5"></textarea>
                 </div>
             </div>
         `;
         const footer = `
             <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
-            <button onclick="submitEquipmentChange()" class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold">Submit to Change Queue</button>
+            <button onclick="submitEquipmentChange()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold">Submit to Change Queue</button>
         `;
-        openModal(`Report Equipment Update — ${unit.equipmentTag}`, body, footer, 'max-w-2xl');
+        openModal(`Report Equipment Change — ${localUnit.equipmentTag}`, body, footer, 'max-w-2xl');
     }
 
-    async function handleChangePlatePhoto(event) {
+    async function handleChangePlateUpload(event) {
         const file = event.target.files?.[0];
         if (!file) return;
         try {
             pendingChangePlatePhoto = await compressImageToDataUrl(file);
-            const img = document.getElementById('chg-plate-preview');
-            if (img) {
-                img.src = pendingChangePlatePhoto;
-                img.classList.remove('hidden');
-            }
+            document.getElementById('rc-photo-img').src = pendingChangePlatePhoto;
+            document.getElementById('rc-photo-wrap').classList.remove('hidden');
         } catch {
             showToast('Could not process data plate photo.', 'error');
         }
     }
 
     async function submitEquipmentChange() {
-        const unit = getActiveUnit();
-        if (!unit) return;
-        const eq = siteEquipment.find(e => e.id === unit.eqId || e.Equipment_ID === unit.equipmentTag) || {};
-
+        const eq = currentEquipment || {};
         const oldValues = {
             Manufacturer: eq.Manufacturer || '',
             Model: eq.Model || '',
             Serial: eq.Serial || '',
             Location: eq.Location || '',
-            Filter_Size: eq.Filter_Size || '',
-            Filter_Qty: eq.Filter_Qty || '',
-            Belt_Size: eq.Belt_Size || '',
-            Belt_Qty: eq.Belt_Qty || ''
+            Filter_Size: eq.Filter_1_Size_Type || eq.Filter_Size || '',
+            Filter_Qty: eq.Filter_1_Qty || eq.Filter_Qty || '',
+            Belt_Size: eq.Belt_1_Size || eq.Belt_Size || '',
+            Belt_Qty: eq.Belt_1_Qty || eq.Belt_Qty || ''
         };
         const newValues = {
-            Manufacturer: document.getElementById('chg-make').value.trim(),
-            Model: document.getElementById('chg-model').value.trim(),
-            Serial: document.getElementById('chg-serial').value.trim(),
-            Location: document.getElementById('chg-loc').value.trim(),
-            Filter_Size: document.getElementById('chg-fsize').value.trim(),
-            Filter_Qty: document.getElementById('chg-fqty').value.trim(),
-            Belt_Size: document.getElementById('chg-bsize').value.trim(),
-            Belt_Qty: document.getElementById('chg-bqty').value.trim()
+            Manufacturer: document.getElementById('rc-make').value.trim(),
+            Model: document.getElementById('rc-model').value.trim(),
+            Serial: document.getElementById('rc-serial').value.trim(),
+            Location: document.getElementById('rc-location').value.trim(),
+            Filter_Size: document.getElementById('rc-fsize').value.trim(),
+            Filter_Qty: document.getElementById('rc-fqty').value.trim(),
+            Belt_Size: document.getElementById('rc-bsize').value.trim(),
+            Belt_Qty: document.getElementById('rc-bqty').value.trim()
         };
+        const techNote = document.getElementById('rc-note').value.trim();
+
+        const hasFieldChange = Object.keys(oldValues).some(k => String(oldValues[k]).trim() !== String(newValues[k]).trim());
+        if (!hasFieldChange && !pendingChangePlatePhoto && !techNote) {
+            return showToast('Make at least one change, add a note, or attach a data plate photo.', 'warning');
+        }
 
         try {
             await db.collection('changeQueue').add({
+                requestType: 'equipment',
                 status: 'Pending',
                 woId: currentWo.id,
                 woNumber: currentWo.woNumber,
                 siteKey: currentWo.siteKey,
                 customerSite: currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey,
-                eqId: unit.eqId,
-                equipmentTag: unit.equipmentTag,
-                equipmentType: unit.equipmentType,
+                eqId: localUnit.eqId,
+                equipmentTag: localUnit.equipmentTag,
+                equipmentType: localUnit.equipmentType,
                 oldValues,
                 newValues,
                 dataPlatePhoto: pendingChangePlatePhoto || '',
-                techNote: document.getElementById('chg-note').value.trim(),
+                techNote,
                 submittedBy: window.currentUserProfile?.name || 'Technician',
-                submittedById: window.currentUserProfile?.id || '',
                 submittedAt: new Date().toISOString()
             });
             closeModal();
-            showToast('Equipment update sent to Office Change Queue.', 'success');
+            showToast('Equipment change submitted to Office Change Queue.', 'success');
         } catch (err) {
-            showToast(err.message || 'Failed to submit change.', 'error');
+            showToast(err.message || 'Failed to submit equipment change.', 'error');
         }
     }
 </script>

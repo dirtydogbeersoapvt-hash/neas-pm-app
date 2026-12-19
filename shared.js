@@ -156,7 +156,7 @@ function isAdmin() {
 /* =========================================================================
    TOASTS & MODALS
    ========================================================================= */
-function showToast(message, type = 'info') {
+function showToast(message, type = 'info' duration = 3500) {
     let container = document.getElementById('toast-container');
     if (!container) {
         container = document.createElement('div');
@@ -272,7 +272,16 @@ function buildSidebarLinksHtml(activePage, admin) {
             </a>`
         );
     }
-
+${admin ? `
+    <a href="queues.html#parts" class="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition ${activePage === 'parts' ? 'bg-red-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
+        <span class="flex items-center gap-2.5"><i class="fa-solid fa-gears w-4 text-center"></i><span>Parts Queue</span></span>
+        <span id="badge-parts" class="hidden px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-indigo-500 text-white">0</span>
+    </a>
+    <a href="queues.html#worequests" class="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition ${activePage === 'worequests' ? 'bg-red-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
+        <span class="flex items-center gap-2.5"><i class="fa-solid fa-file-circle-plus w-4 text-center"></i><span>WO Requests</span></span>
+        <span id="badge-worequests" class="hidden px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-500 text-slate-950">0</span>
+    </a>
+` : ''}
     primaryLinks.push(
         `<a href="queues.html#deficiencies" class="${linkCls('deficiencies')}">
             <i class="fa-solid fa-triangle-exclamation w-4 text-center"></i>
@@ -366,6 +375,29 @@ function subscribeSidebarBadges() {
                 .filter(c => (c.status || 'Pending') === 'Pending').length;
             setSidebarBadge('nav-badge-changes', pendingCount);
         }, (err) => console.error(err));
+       db.collection('partsRequests').onSnapshot((snap) => {
+            const count = snap.docs.filter(d => {
+                const st = d.data().status || 'Pending';
+                return st !== 'Received / Complete' && st !== 'Cancelled';
+            }).length;
+            const el = document.getElementById('badge-parts');
+            if (el) {
+                el.textContent = count;
+                el.classList.toggle('hidden', count === 0);
+            }
+        }, () => {});
+
+        db.collection('woRequests').onSnapshot((snap) => {
+            const count = snap.docs.filter(d => {
+                const st = d.data().status || 'Pending';
+                return st !== 'WO Created' && st !== 'Completed' && st !== 'Cancelled';
+            }).length;
+            const el = document.getElementById('badge-worequests');
+            if (el) {
+                el.textContent = count;
+                el.classList.toggle('hidden', count === 0);
+            }
+        }, () => {});
     }
 }
 

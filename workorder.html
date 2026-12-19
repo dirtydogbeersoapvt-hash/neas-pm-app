@@ -174,6 +174,11 @@
         return '';
     }
 
+    function isBlankMaterial(val) {
+        const v = String(val || '').trim().toLowerCase();
+        return !v || v === 'none' || v === 'n/a' || v === 'na' || v === '-';
+    }
+
     function findEquipmentForUnit(u) {
         if (!u) return null;
         return siteEquipment.find(e =>
@@ -190,11 +195,19 @@
 
         const addMaterial = (map, rawSize, rawQty, unitTag) => {
             const size = String(rawSize || '').trim();
-            if (!size || size.toLowerCase() === 'none' || size.toLowerCase() === 'n/a') return;
-            const normKey = size.replace(/\s+/g, ' ').toLowerCase();
-            const parsedQty = parseInt(String(rawQty || '').replace(/[^0-9]/g, ''), 10);
-            const qty = Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1;
+            if (isBlankMaterial(size)) return;
 
+            const rawQtyStr = String(rawQty || '').trim();
+            let qty = 1;
+            if (rawQtyStr !== '') {
+                const parsedQty = parseInt(rawQtyStr.replace(/[^0-9]/g, ''), 10);
+                if (Number.isFinite(parsedQty)) {
+                    if (parsedQty <= 0) return;
+                    qty = parsedQty;
+                }
+            }
+
+            const normKey = size.replace(/\s+/g, ' ').toLowerCase();
             if (!map.has(normKey)) {
                 map.set(normKey, { size, totalQty: 0, units: [] });
             }
@@ -203,43 +216,64 @@
             entry.units.push(`${unitTag} (${qty})`);
         };
 
-        const addAdditional = (map, rawVal, unitTag) => {
-            const text = String(rawVal || '').trim();
-            if (!text || text.toLowerCase() === 'none' || text.toLowerCase() === 'n/a') return;
-            const items = text.split(/[;,]+/).map(s => s.trim()).filter(Boolean);
-            items.forEach(item => {
-                const lower = item.toLowerCase();
-                if (lower === 'none' || lower === 'n/a') return;
-                const normKey = lower.replace(/\s+/g, ' ');
-                if (!map.has(normKey)) {
-                    map.set(normKey, { item, totalQty: 0, units: [] });
-                }
-                const entry = map.get(normKey);
-                entry.totalQty += 1;
-                entry.units.push(unitTag);
-            });
+        const addAdditionalEntry = (map, label, unitTag) => {
+            const text = String(label || '').trim();
+            if (isBlankMaterial(text)) return;
+            const normKey = text.replace(/\s+/g, ' ').toLowerCase();
+            if (!map.has(normKey)) {
+                map.set(normKey, { item: text, totalQty: 0, units: [] });
+            }
+            const entry = map.get(normKey);
+            entry.totalQty += 1;
+            entry.units.push(unitTag);
         };
 
         units.forEach(u => {
             const eq = findEquipmentForUnit(u);
             if (!eq) return;
+
             addMaterial(
                 filterMap,
-                getEqField(eq, ['Filter_Size', 'Filters']),
-                getEqField(eq, ['Filter_Qty', 'Filter_Quantity']),
+                getEqField(eq, ['Filter_1_Size_Type', 'Filter_Size', 'Filters']),
+                getEqField(eq, ['Filter_1_Qty', 'Filter_Qty', 'Filter_Quantity']),
+                u.equipmentTag
+            );
+            addMaterial(
+                filterMap,
+                getEqField(eq, ['Filter_2_Size_Type']),
+                getEqField(eq, ['Filter_2_Qty']),
+                u.equipmentTag
+            );
+
+            addMaterial(
+                beltMap,
+                getEqField(eq, ['Belt_1_Size', 'Belt_Size', 'Belts']),
+                getEqField(eq, ['Belt_1_Qty', 'Belt_Qty', 'Belt_Quantity']),
                 u.equipmentTag
             );
             addMaterial(
                 beltMap,
-                getEqField(eq, ['Belt_Size', 'Belts']),
-                getEqField(eq, ['Belt_Qty', 'Belt_Quantity']),
+                getEqField(eq, ['Belt_2_Size']),
+                getEqField(eq, ['Belt_2_Qty']),
                 u.equipmentTag
             );
-            addAdditional(
-                additionalMap,
-                getEqField(eq, ['Additional_Materials', 'Other_Materials', 'Materials', 'Consumables', 'Parts']),
-                u.equipmentTag
-            );
+
+            const refType = getEqField(eq, ['Refrigerant_Type', 'Refrigerant']);
+            if (!isBlankMaterial(refType)) {
+                addAdditionalEntry(additionalMap, `Refrigerant: ${refType}`, u.equipmentTag);
+            }
+
+            const fuelSrc = getEqField(eq, ['Fuel_Source', 'Fuel']);
+            if (!isBlankMaterial(fuelSrc)) {
+                addAdditionalEntry(additionalMap, `Fuel: ${fuelSrc}`, u.equipmentTag);
+            }
+
+            const addlRaw = getEqField(eq, ['Additional_Materials_Required', 'Additional_Materials', 'Other_Materials', 'Materials', 'Consumables', 'Parts']);
+            if (!isBlankMaterial(addlRaw)) {
+                addlRaw.split(/[;,]+/).map(s => s.trim()).filter(Boolean).forEach(part => {
+                    addAdditionalEntry(additionalMap, part, u.equipmentTag);
+                });
+            }
         });
 
         return {
@@ -377,7 +411,7 @@
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
                 <div>
                     <h3 class="text-sm font-extrabold text-slate-900"><i class="fa-solid fa-boxes-stacked text-red-600 mr-1.5"></i>Materials Pull List</h3>
-                    <p class="text-[11px] text-slate-500">Summary of filters, belts, and additional materials across all ${units.length} unit(s) on this Work Order.</p>
+                    <p class="text-[11px] text-slate-500">Summary of filters, belts, refrigerant, fuel, and additional materials across all ${units.length} unit(s) on this Work Order.</p>
                 </div>
 
                 ${!hasAnyMaterials ? `
@@ -395,7 +429,7 @@
                                 <table class="w-full text-left">
                                     <thead class="bg-slate-50/50 border-b border-slate-100 text-[10px] uppercase text-slate-400">
                                         <tr>
-                                            <th class="px-3 py-2">Filter Size</th>
+                                            <th class="px-3 py-2">Filter Size / Type</th>
                                             <th class="px-3 py-2 text-center">Qty</th>
                                             <th class="px-3 py-2">Units</th>
                                         </tr>
@@ -449,7 +483,7 @@
                                 <table class="w-full text-left">
                                     <thead class="bg-slate-50/50 border-b border-slate-100 text-[10px] uppercase text-slate-400">
                                         <tr>
-                                            <th class="px-3 py-2">Material</th>
+                                            <th class="px-3 py-2">Material / Spec</th>
                                             <th class="px-3 py-2 text-center">Units</th>
                                             <th class="px-3 py-2">Tags</th>
                                         </tr>
@@ -662,7 +696,7 @@
                         ${pull.filters.length === 0 ? '<p class="text-slate-500">None listed.</p>' : `
                             <table class="w-full border border-slate-300 text-left">
                                 <thead class="bg-slate-100">
-                                    <tr><th class="p-2 border border-slate-300">Size</th><th class="p-2 border border-slate-300 text-center">Qty</th><th class="p-2 border border-slate-300">Units</th></tr>
+                                    <tr><th class="p-2 border border-slate-300">Filter Size / Type</th><th class="p-2 border border-slate-300 text-center">Qty</th><th class="p-2 border border-slate-300">Units</th></tr>
                                 </thead>
                                 <tbody>
                                     ${pull.filters.map(f => `<tr><td class="p-2 border border-slate-300 font-mono font-bold">${esc(f.size)}</td><td class="p-2 border border-slate-300 text-center font-bold">${f.totalQty}</td><td class="p-2 border border-slate-300">${esc(f.units.join(', '))}</td></tr>`).join('')}
@@ -676,7 +710,7 @@
                         ${pull.belts.length === 0 ? '<p class="text-slate-500">None listed.</p>' : `
                             <table class="w-full border border-slate-300 text-left">
                                 <thead class="bg-slate-100">
-                                    <tr><th class="p-2 border border-slate-300">Size</th><th class="p-2 border border-slate-300 text-center">Qty</th><th class="p-2 border border-slate-300">Units</th></tr>
+                                    <tr><th class="p-2 border border-slate-300">Belt Size</th><th class="p-2 border border-slate-300 text-center">Qty</th><th class="p-2 border border-slate-300">Units</th></tr>
                                 </thead>
                                 <tbody>
                                     ${pull.belts.map(b => `<tr><td class="p-2 border border-slate-300 font-mono font-bold">${esc(b.size)}</td><td class="p-2 border border-slate-300 text-center font-bold">${b.totalQty}</td><td class="p-2 border border-slate-300">${esc(b.units.join(', '))}</td></tr>`).join('')}
@@ -690,7 +724,7 @@
                         ${pull.additional.length === 0 ? '<p class="text-slate-500">None listed.</p>' : `
                             <table class="w-full border border-slate-300 text-left">
                                 <thead class="bg-slate-100">
-                                    <tr><th class="p-2 border border-slate-300">Material</th><th class="p-2 border border-slate-300 text-center">Units</th><th class="p-2 border border-slate-300">Tags</th></tr>
+                                    <tr><th class="p-2 border border-slate-300">Material / Spec</th><th class="p-2 border border-slate-300 text-center">Units</th><th class="p-2 border border-slate-300">Tags</th></tr>
                                 </thead>
                                 <tbody>
                                     ${pull.additional.map(m => `<tr><td class="p-2 border border-slate-300 font-bold">${esc(m.item)}</td><td class="p-2 border border-slate-300 text-center font-bold">${m.totalQty}</td><td class="p-2 border border-slate-300">${esc(m.units.join(', '))}</td></tr>`).join('')}

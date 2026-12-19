@@ -27,6 +27,7 @@
     let selectedSiteKey = null;
     let siteSearch = '';
     let siteStatusFilter = 'Active';
+    let siteSortBy = 'customer';
     let eqSearch = '';
     let eqStatusFilter = 'Active';
     let pendingDataPlatePhoto = '';
@@ -37,7 +38,7 @@
     initPage({
         activePage: 'sites',
         title: 'Sites & Contracts',
-        subtitle: 'Manage commercial accounts, site contacts, and equipment rosters.',
+        subtitle: 'Manage commercial accounts, contract dates, site contacts, and equipment rosters.',
         adminOnly: true,
         onReady: () => {
             subscribeToSiteData();
@@ -50,6 +51,26 @@
 
     function getSiteKey(site) {
         return site?.siteKey || site?.id || '';
+    }
+
+    function toDateInputValue(val) {
+        if (!val) return '';
+        const raw = String(val).trim();
+        const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+        const d = new Date(raw);
+        if (Number.isNaN(d.getTime())) return '';
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    }
+
+    function getDateSortTime(val) {
+        const iso = toDateInputValue(val);
+        if (!iso) return Number.MAX_SAFE_INTEGER;
+        const t = new Date(`${iso}T00:00:00`).getTime();
+        return Number.isNaN(t) ? Number.MAX_SAFE_INTEGER : t;
     }
 
     function syncSiteMapsSubscription() {
@@ -74,14 +95,11 @@
 
     function subscribeToSiteData() {
         db.collection('sites').onSnapshot((snap) => {
-            sites = snap.docs.map(d => ({ id: d.id, ...d.data() }))
-                .sort((a, b) =>
-                    String(a.Customer_Name || '').localeCompare(String(b.Customer_Name || '')) ||
-                    String(a.Site_Name || '').localeCompare(String(b.Site_Name || ''))
-                );
+            sites = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
             if (sites.length > 0 && (!selectedSiteKey || !sites.some(s => getSiteKey(s) === selectedSiteKey))) {
-                selectedSiteKey = getSiteKey(sites[0]);
+                const sorted = sortSitesList(sites);
+                selectedSiteKey = getSiteKey(sorted[0]);
             } else if (sites.length === 0) {
                 selectedSiteKey = null;
             }
@@ -101,6 +119,29 @@
         db.collection('tasks').onSnapshot((snap) => {
             tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         }, (err) => console.error(err));
+    }
+
+    function sortSitesList(list) {
+        return [...list].sort((a, b) => {
+            if (siteSortBy === 'site') {
+                return String(a.Site_Name || '').localeCompare(String(b.Site_Name || '')) ||
+                    String(a.Customer_Name || '').localeCompare(String(b.Customer_Name || ''));
+            }
+            if (siteSortBy === 'status') {
+                return String(a.Contract_Status || 'Active').localeCompare(String(b.Contract_Status || 'Active')) ||
+                    String(a.Customer_Name || '').localeCompare(String(b.Customer_Name || ''));
+            }
+            if (siteSortBy === 'startDate') {
+                return (getDateSortTime(a.Contract_Start_Date) - getDateSortTime(b.Contract_Start_Date)) ||
+                    String(a.Customer_Name || '').localeCompare(String(b.Customer_Name || ''));
+            }
+            if (siteSortBy === 'endDate') {
+                return (getDateSortTime(a.Contract_End_Date) - getDateSortTime(b.Contract_End_Date)) ||
+                    String(a.Customer_Name || '').localeCompare(String(b.Customer_Name || ''));
+            }
+            return String(a.Customer_Name || '').localeCompare(String(b.Customer_Name || '')) ||
+                String(a.Site_Name || '').localeCompare(String(b.Site_Name || ''));
+        });
     }
 
     function getKnownEquipmentTypes() {
@@ -128,14 +169,16 @@
         const main = document.getElementById('main-content');
         if (!main) return;
 
-        const filteredSites = sites.filter(s => {
+        const filteredSites = sortSitesList(sites.filter(s => {
             const st = s.Contract_Status || 'Active';
             if (siteStatusFilter !== 'All' && st !== siteStatusFilter) return false;
             return matchesSearchQuery([
                 s.Customer_Name, s.Site_Name, s.Customer_Code, s.Site_Code,
-                s.siteKey, s.Site_Address, s.Contact_Name
+                s.siteKey, s.Site_Address,
+                s.Contact_Name || s.Primary_Contact_Name,
+                s.Contract_Start_Date, s.Contract_End_Date
             ], siteSearch);
-        });
+        }));
 
         const selectedSite = sites.find(s => getSiteKey(s) === selectedSiteKey) || null;
         const siteUnits = selectedSite
@@ -154,25 +197,36 @@
             ], eqSearch);
         });
 
+        const contactName = selectedSite?.Contact_Name || selectedSite?.Primary_Contact_Name || '';
+        const contactPhone = selectedSite?.Contact_Phone || selectedSite?.Primary_Contact_Phone || '';
+        const contactEmail = selectedSite?.Contact_Email || selectedSite?.Primary_Contact_Email || '';
+
         main.innerHTML = `
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                 <div class="lg:col-span-4 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-                    <div class="p-4 border-b border-slate-200 space-y-3">
+                    <div class="p-4 border-b border-slate-200 space-y-2.5">
                         <div class="flex items-center justify-between gap-2">
                             <h2 class="text-sm font-extrabold text-slate-900">Sites (${filteredSites.length})</h2>
                             <button onclick="openSiteModal()" class="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm">
                                 <i class="fa-solid fa-plus mr-1"></i>Add Site
                             </button>
                         </div>
-                        <div class="flex gap-2 text-xs">
-                            <input id="site-search-input" type="text" value="${esc(siteSearch)}"
-                                oninput="siteSearch=this.value; renderSitesPage(); refocusInput('site-search-input');"
-                                placeholder="Search customer, site, code..."
-                                class="flex-1 min-w-0 rounded-xl border border-slate-300 px-3 py-2">
+                        <input id="site-search-input" type="text" value="${esc(siteSearch)}"
+                            oninput="siteSearch=this.value; renderSitesPage(); refocusInput('site-search-input');"
+                            placeholder="Search customer, site, code..."
+                            class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                        <div class="grid grid-cols-2 gap-2 text-xs">
                             <select onchange="siteStatusFilter=this.value; renderSitesPage();" class="rounded-xl border border-slate-300 px-2.5 py-2 bg-white font-semibold">
-                                <option value="Active" ${siteStatusFilter === 'Active' ? 'selected' : ''}>Active</option>
-                                <option value="Inactive" ${siteStatusFilter === 'Inactive' ? 'selected' : ''}>Inactive</option>
-                                <option value="All" ${siteStatusFilter === 'All' ? 'selected' : ''}>All</option>
+                                <option value="Active" ${siteStatusFilter === 'Active' ? 'selected' : ''}>Status: Active</option>
+                                <option value="Inactive" ${siteStatusFilter === 'Inactive' ? 'selected' : ''}>Status: Inactive</option>
+                                <option value="All" ${siteStatusFilter === 'All' ? 'selected' : ''}>Status: All</option>
+                            </select>
+                            <select onchange="siteSortBy=this.value; renderSitesPage();" class="rounded-xl border border-slate-300 px-2.5 py-2 bg-white font-semibold">
+                                <option value="customer" ${siteSortBy === 'customer' ? 'selected' : ''}>Sort: Customer</option>
+                                <option value="site" ${siteSortBy === 'site' ? 'selected' : ''}>Sort: Site Name</option>
+                                <option value="status" ${siteSortBy === 'status' ? 'selected' : ''}>Sort: Status</option>
+                                <option value="startDate" ${siteSortBy === 'startDate' ? 'selected' : ''}>Sort: Start Date</option>
+                                <option value="endDate" ${siteSortBy === 'endDate' ? 'selected' : ''}>Sort: End Date</option>
                             </select>
                         </div>
                     </div>
@@ -187,12 +241,17 @@
                             const key = getSiteKey(s);
                             const isSelected = key === selectedSiteKey;
                             const unitCount = equipment.filter(e => e.siteKey === key && (e.Equipment_Status || 'Active') !== 'Decommissioned').length;
+                            const dateLine = siteSortBy === 'startDate'
+                                ? `Start: ${formatDate(s.Contract_Start_Date)}`
+                                : (siteSortBy === 'endDate' ? `End: ${formatDate(s.Contract_End_Date)}` : '');
+
                             return `
                                 <button onclick="selectSite('${esc(key)}')" class="w-full text-left p-3.5 transition flex items-start justify-between gap-2 ${isSelected ? 'bg-red-50 border-l-4 border-red-600' : 'hover:bg-slate-50 border-l-4 border-transparent'}">
                                     <div class="min-w-0">
                                         <div class="text-xs font-extrabold text-slate-900 truncate">${esc(s.Customer_Name)}</div>
                                         <div class="text-[11px] font-semibold text-slate-600 truncate">${esc(s.Site_Name)}</div>
                                         <div class="text-[10px] text-slate-400 font-mono mt-0.5">${esc(key)}</div>
+                                        ${dateLine ? `<div class="text-[10px] font-semibold text-blue-700 mt-0.5">${esc(dateLine)}</div>` : ''}
                                     </div>
                                     <span class="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${isSelected ? 'bg-red-100 text-red-800' : 'bg-slate-100 text-slate-600'}">${unitCount} unit${unitCount === 1 ? '' : 's'}</span>
                                 </button>
@@ -239,11 +298,19 @@
                                 </div>
                                 <div>
                                     <span class="text-[10px] font-bold uppercase text-slate-400 block">Primary Contact</span>
-                                    <span class="font-semibold text-slate-800">${esc(selectedSite.Contact_Name || '—')}</span>
+                                    <span class="font-semibold text-slate-800">${esc(contactName || '—')}</span>
                                 </div>
                                 <div>
                                     <span class="text-[10px] font-bold uppercase text-slate-400 block">Phone / Email</span>
-                                    <span class="font-semibold text-slate-800">${esc(selectedSite.Contact_Phone || '—')}${selectedSite.Contact_Email ? `<br><span class="text-slate-500 font-normal">${esc(selectedSite.Contact_Email)}</span>` : ''}</span>
+                                    <span class="font-semibold text-slate-800">${esc(contactPhone || '—')}${contactEmail ? `<br><span class="text-slate-500 font-normal">${esc(contactEmail)}</span>` : ''}</span>
+                                </div>
+                                <div>
+                                    <span class="text-[10px] font-bold uppercase text-slate-400 block">Contract Start Date</span>
+                                    <span class="font-semibold text-slate-800">${esc(formatDate(selectedSite.Contract_Start_Date))}</span>
+                                </div>
+                                <div>
+                                    <span class="text-[10px] font-bold uppercase text-slate-400 block">Contract End Date</span>
+                                    <span class="font-semibold text-slate-800">${esc(formatDate(selectedSite.Contract_End_Date))}</span>
                                 </div>
                             </div>
 
@@ -526,15 +593,15 @@
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Contact Name</label>
-                    <input id="st-contact" type="text" value="${esc(s?.Contact_Name || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <input id="st-contact" type="text" value="${esc(s?.Contact_Name || s?.Primary_Contact_Name || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Contact Phone</label>
-                    <input id="st-phone" type="text" value="${esc(s?.Contact_Phone || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <input id="st-phone" type="text" value="${esc(s?.Contact_Phone || s?.Primary_Contact_Phone || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Contact Email</label>
-                    <input id="st-email" type="email" value="${esc(s?.Contact_Email || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <input id="st-email" type="email" value="${esc(s?.Contact_Email || s?.Primary_Contact_Email || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Contract Status</label>
@@ -542,6 +609,14 @@
                         <option value="Active" ${(s?.Contract_Status || 'Active') === 'Active' ? 'selected' : ''}>Active</option>
                         <option value="Inactive" ${s?.Contract_Status === 'Inactive' ? 'selected' : ''}>Inactive</option>
                     </select>
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Contract Start Date</label>
+                    <input id="st-start-date" type="date" value="${esc(toDateInputValue(s?.Contract_Start_Date))}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Contract End Date</label>
+                    <input id="st-end-date" type="date" value="${esc(toDateInputValue(s?.Contract_End_Date))}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
             </div>
         `;
@@ -582,6 +657,8 @@
             Contact_Name: document.getElementById('st-contact').value.trim(),
             Contact_Phone: document.getElementById('st-phone').value.trim(),
             Contact_Email: document.getElementById('st-email').value.trim(),
+            Contract_Start_Date: document.getElementById('st-start-date').value.trim(),
+            Contract_End_Date: document.getElementById('st-end-date').value.trim(),
             Contract_Status: document.getElementById('st-status').value,
             updatedAt: new Date().toISOString()
         };

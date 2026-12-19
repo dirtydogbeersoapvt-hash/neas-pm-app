@@ -29,6 +29,9 @@
 
     let currentWo = null;
     let currentSite = null;
+    let currentSiteMaps = [];
+    let unsubscribeSiteMaps = null;
+    let loadedMapsSiteKey = null;
     let siteEquipment = [];
     let loadedSiteEqKey = null;
     let checkedEqIds = new Set();
@@ -43,6 +46,65 @@
             bootWorkOrderPage();
         }
     });
+
+    function syncSiteMapsSubscription(siteKey) {
+        if (siteKey === loadedMapsSiteKey) return;
+        if (unsubscribeSiteMaps) {
+            unsubscribeSiteMaps();
+            unsubscribeSiteMaps = null;
+        }
+        loadedMapsSiteKey = siteKey;
+        currentSiteMaps = [];
+
+        if (!siteKey) return;
+        unsubscribeSiteMaps = db.collection('siteMaps')
+            .where('siteKey', '==', siteKey)
+            .onSnapshot((snap) => {
+                currentSiteMaps = snap.docs
+                    .map(d => ({ id: d.id, ...d.data() }))
+                    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+                if (currentWo) renderWorkOrderPage();
+            }, (err) => console.error(err));
+    }
+
+    function dataUrlToBlob(dataUrl) {
+        const parts = String(dataUrl || '').split(',');
+        const mime = (parts[0].match(/:(.*?);/) || [])[1] || 'application/octet-stream';
+        const bin = atob(parts[1] || '');
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Blob([bytes], { type: mime });
+    }
+
+    function openSiteMap(mapId) {
+        const m = currentSiteMaps.find(x => x.id === mapId);
+        if (!m || !m.dataUrl) return;
+
+        const blob = dataUrlToBlob(m.dataUrl);
+        const blobUrl = URL.createObjectURL(blob);
+
+        if (m.fileType === 'application/pdf') {
+            const win = window.open(blobUrl, '_blank', 'noopener');
+            if (!win) {
+                openModal(
+                    m.name,
+                    `<p class="text-xs text-slate-600 mb-3">Pop-up blocked. Click below to open the PDF site map:</p>
+                     <a href="${blobUrl}" target="_blank" rel="noopener" class="inline-block px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold">Open PDF in New Tab</a>`,
+                    `<button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>`,
+                    'max-w-md'
+                );
+            }
+            return;
+        }
+
+        openModal(
+            m.name,
+            `<img src="${m.dataUrl}" alt="${esc(m.name)}" class="w-full rounded-xl border border-slate-200">`,
+            `<a href="${blobUrl}" target="_blank" rel="noopener" class="px-4 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-xs font-bold text-slate-700"><i class="fa-solid fa-up-right-from-square mr-1.5"></i>Open Full Size</a>
+             <button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>`,
+            'max-w-4xl'
+        );
+    }
 
     async function loadWorkOrderEquipment(wo) {
         if (!wo) return;
@@ -89,6 +151,7 @@
                 return;
             }
             currentWo = { id: doc.id, ...doc.data() };
+            syncSiteMapsSubscription(currentWo.siteKey);
 
             if (!currentSite || (currentSite.siteKey || currentSite.id) !== currentWo.siteKey) {
                 const siteSnap = await db.collection('sites').where('siteKey', '==', currentWo.siteKey).limit(1).get();
@@ -311,6 +374,10 @@
             .filter(Boolean)
             .join(', ') || 'Unassigned';
 
+        const contactName = currentSite?.Contact_Name || currentSite?.Primary_Contact_Name || '';
+        const contactPhone = currentSite?.Contact_Phone || currentSite?.Primary_Contact_Phone || '';
+        const contactEmail = currentSite?.Contact_Email || currentSite?.Primary_Contact_Email || '';
+
         const pullList = buildMaterialsPullList();
         const hasAnyMaterials = pullList.filters.length > 0 || pullList.belts.length > 0 || pullList.additional.length > 0;
         const firstIncomplete = sortedUnits.find(u => !u.completed) || sortedUnits[0];
@@ -386,8 +453,29 @@
                     </div>
                     <div>
                         <span class="text-[10px] font-bold uppercase text-slate-400 block">Site Contact</span>
-                        <span class="font-bold text-slate-800">${esc(currentSite?.Contact_Name || '—')}${currentSite?.Contact_Phone ? ` • ${esc(currentSite.Contact_Phone)}` : ''}${currentSite?.Contact_Email ? `<br><span class="text-[11px] font-normal text-slate-500">${esc(currentSite.Contact_Email)}</span>` : ''}</span>
+                        <span class="font-bold text-slate-800">${contactName || contactPhone || contactEmail ? `${esc(contactName)}${contactName && contactPhone ? ' • ' : ''}${esc(contactPhone)}${contactEmail ? `${contactName || contactPhone ? '<br>' : ''}<span class="text-[11px] font-normal text-slate-500">${esc(contactEmail)}</span>` : ''}` : '—'}</span>
                     </div>
+                </div>
+
+                <div class="pt-3 border-t border-slate-100 space-y-2 text-xs">
+                    <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        <i class="fa-solid fa-map mr-1 text-blue-600"></i>Site Maps (${currentSiteMaps.length})
+                    </div>
+                    ${currentSiteMaps.length === 0 ? `
+                        <p class="text-[11px] text-slate-400">No site maps uploaded for this location.</p>
+                    ` : `
+                        <div class="flex flex-wrap gap-2">
+                            ${currentSiteMaps.map(m => {
+                                const isPdf = m.fileType === 'application/pdf';
+                                return `
+                                    <button onclick="openSiteMap('${esc(m.id)}')" title="${esc(m.name)}" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 transition">
+                                        <i class="fa-solid ${isPdf ? 'fa-file-pdf text-rose-600' : 'fa-image text-blue-600'}"></i>
+                                        <span class="font-bold text-slate-800 max-w-[220px] truncate">${esc(m.name)}</span>
+                                    </button>
+                                `;
+                            }).join('')}
+                        </div>
+                    `}
                 </div>
 
                 ${currentWo.dispatchNotes ? `
@@ -750,6 +838,7 @@
             .filter(Boolean)
             .join(', ') || 'Service Technician';
         const totalFails = units.reduce((sum, u) => sum + (u.checklist || []).filter(c => c.status === 'Fail').length, 0);
+        const contactName = currentSite?.Contact_Name || currentSite?.Primary_Contact_Name || '';
 
         printEl.innerHTML = `
             <div class="max-w-4xl mx-auto text-slate-900">
@@ -774,7 +863,7 @@
                             <div class="text-base font-extrabold text-slate-900">${esc(currentSite ? currentSite.Customer_Name : currentWo.siteKey)}</div>
                             ${currentSite?.Site_Name ? `<div class="font-bold text-slate-700">${esc(currentSite.Site_Name)}</div>` : ''}
                             ${currentSite?.Site_Address ? `<div class="text-slate-600">${esc(currentSite.Site_Address)}</div>` : ''}
-                            ${currentSite?.Contact_Name ? `<div class="text-slate-600">Attn: ${esc(currentSite.Contact_Name)}</div>` : ''}
+                            ${contactName ? `<div class="text-slate-600">Attn: ${esc(contactName)}</div>` : ''}
                         </div>
                         <div class="space-y-1.5">
                             <div class="text-[10px] font-bold uppercase text-slate-400">Service Summary</div>

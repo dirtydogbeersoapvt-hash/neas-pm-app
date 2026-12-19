@@ -210,11 +210,11 @@
                             <div class="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center"><i class="fa-solid fa-list-check"></i></div>
                             <div>
                                 <h3 class="text-sm font-extrabold text-slate-900">3. Task Matrix CSV</h3>
-                                <p class="text-[11px] text-slate-500">Inspection tasks by Equipment &amp; Visit Type</p>
+                                <p class="text-[11px] text-slate-500">Inspection tasks in exact CSV row order</p>
                             </div>
                         </div>
                         <p class="text-slate-600 leading-relaxed">
-                            Required columns: <code class="bg-slate-100 px-1 rounded">Equipment_Type</code>, <code class="bg-slate-100 px-1 rounded">Visit_Type</code>, <code class="bg-slate-100 px-1 rounded">Task_Description</code>. Optional: Task_Order, Task_Group_Mode, Reading_Label, Reading_Unit, Requires_Photo_On_Fail.
+                            Required columns: <code class="bg-slate-100 px-1 rounded">Equipment_Type</code>, <code class="bg-slate-100 px-1 rounded">Visit_Type</code>, <code class="bg-slate-100 px-1 rounded">Task_Description</code>. Preserves exact CSV row order for checklists.
                         </p>
                     </div>
                     <div class="space-y-2">
@@ -237,7 +237,7 @@
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-wrap items-center justify-between gap-4 text-xs">
                 <div>
                     <h3 class="text-sm font-extrabold text-slate-900">Full Cloud Backup</h3>
-                    <p class="text-slate-500 mt-0.5">Download a complete JSON snapshot of your Sites, Equipment, Tasks, Team, Work Orders, Deficiencies, and Change Queue from Firebase.</p>
+                    <p class="text-slate-500 mt-0.5">Download a complete JSON snapshot of your Sites, Site Maps, Equipment, Tasks, Team, Work Orders, Deficiencies, and Change Queue from Firebase.</p>
                 </div>
                 <button onclick="downloadFullBackup()" class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">
                     <i class="fa-solid fa-cloud-arrow-down mr-1.5"></i>Export JSON Backup
@@ -433,6 +433,7 @@
                             Equipment_Type: eqType,
                             Visit_Type: visitType,
                             Task_Order: orderVal,
+                            csvOrder: idx + 1,
                             Task_Group_Mode: pickField(r, ['Task_Group_Mode', 'Group_Mode', 'Mode']) || 'Combined_Checkbox',
                             Task_Description: desc,
                             Reading_Label: pickField(r, ['Reading_Label', 'Reading']),
@@ -478,7 +479,7 @@
     async function downloadFullBackup() {
         try {
             showToast('Preparing cloud backup...', 'info');
-            const names = ['sites', 'equipment', 'tasks', 'users', 'workOrders', 'deficiencies', 'changeQueue'];
+            const names = ['sites', 'siteMaps', 'equipment', 'tasks', 'users', 'workOrders', 'deficiencies', 'changeQueue'];
             const backup = { exportedAt: new Date().toISOString(), collections: {} };
             for (const name of names) {
                 const snap = await db.collection(name).get();
@@ -508,11 +509,14 @@
             .filter(t => (taskEqFilter === 'All' || t.Equipment_Type === taskEqFilter))
             .filter(t => (taskVisitFilter === 'All' || t.Visit_Type === taskVisitFilter))
             .filter(t => matchesSearchQuery([t.Equipment_Type, t.Visit_Type, t.Task_Description, t.Task_Group_Mode, t.Reading_Label], taskSearch))
-            .sort((a, b) =>
-                String(a.Equipment_Type || '').localeCompare(String(b.Equipment_Type || '')) ||
-                String(a.Visit_Type || '').localeCompare(String(b.Visit_Type || '')) ||
-                (parseInt(a.Task_Order, 10) || 999) - (parseInt(b.Task_Order, 10) || 999)
-            );
+            .sort((a, b) => {
+                const aCsv = Number.isFinite(Number(a.csvOrder)) ? Number(a.csvOrder) : Number.MAX_SAFE_INTEGER;
+                const bCsv = Number.isFinite(Number(b.csvOrder)) ? Number(b.csvOrder) : Number.MAX_SAFE_INTEGER;
+                if (aCsv !== bCsv) return aCsv - bCsv;
+                return String(a.Equipment_Type || '').localeCompare(String(b.Equipment_Type || '')) ||
+                    String(a.Visit_Type || '').localeCompare(String(b.Visit_Type || '')) ||
+                    (parseInt(a.Task_Order, 10) || 999) - (parseInt(b.Task_Order, 10) || 999);
+            });
 
         return `
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -642,8 +646,16 @@
             return showToast('Equipment Type, Visit Type, and Description are required.', 'error');
         }
         try {
-            if (taskId) await db.collection('tasks').doc(taskId).set(data, { merge: true });
-            else await db.collection('tasks').add(data);
+            if (taskId) {
+                await db.collection('tasks').doc(taskId).set(data, { merge: true });
+            } else {
+                const maxCsvOrder = tasks.reduce((max, t) => {
+                    const v = Number(t.csvOrder);
+                    return Number.isFinite(v) && v > max ? v : max;
+                }, tasks.length);
+                data.csvOrder = maxCsvOrder + 1;
+                await db.collection('tasks').add(data);
+            }
             closeModal();
             showToast('Task saved.', 'success');
         } catch (err) {

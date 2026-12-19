@@ -190,7 +190,7 @@
             if (eqStatusFilter !== 'All' && st !== eqStatusFilter) return false;
             return matchesSearchQuery([
                 e.Equipment_ID, e.Equipment_Type, e.Manufacturer, e.Model,
-                e.Serial, e.Location,
+                e.Serial, e.Equipment_Location, e.Location, e.Area_Served,
                 e.Filter_1_Size_Type, e.Filter_2_Size_Type, e.Filter_Size,
                 e.Belt_1_Size, e.Belt_2_Size, e.Belt_Size,
                 e.Refrigerant_Type, e.Fuel_Source, e.Additional_Materials_Required
@@ -379,6 +379,8 @@
                                     ${filteredUnits.map(eq => {
                                         const isDecomm = eq.Equipment_Status === 'Decommissioned';
                                         const hasCustomTasks = Array.isArray(eq.customTasks);
+                                        const eqLoc = eq.Equipment_Location || eq.Location || '';
+                                        const areaServed = eq.Area_Served || '';
                                         const filtersSummary = [
                                             formatPair(eq.Filter_1_Size_Type || eq.Filter_Size, eq.Filter_1_Qty || eq.Filter_Qty),
                                             formatPair(eq.Filter_2_Size_Type, eq.Filter_2_Qty)
@@ -411,7 +413,8 @@
                                                             ${[eq.Manufacturer, eq.Model ? `Mod: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : ''].filter(Boolean).map(esc).join(' • ') || 'No make/model recorded'}
                                                         </div>
                                                         <div class="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5">
-                                                            ${eq.Location ? `<span><i class="fa-solid fa-location-dot mr-1 text-slate-400"></i>${esc(eq.Location)}</span>` : ''}
+                                                            ${eqLoc ? `<span><i class="fa-solid fa-location-dot mr-1 text-slate-400"></i>Loc: ${esc(eqLoc)}</span>` : ''}
+                                                            ${areaServed ? `<span><i class="fa-solid fa-building-user mr-1 text-slate-400"></i>Area Served: ${esc(areaServed)}</span>` : ''}
                                                             ${filtersSummary ? `<span><i class="fa-solid fa-filter mr-1 text-slate-400"></i>Filters: ${esc(filtersSummary)}</span>` : ''}
                                                             ${beltsSummary ? `<span><i class="fa-solid fa-circle-notch mr-1 text-slate-400"></i>Belts: ${esc(beltsSummary)}</span>` : ''}
                                                             ${eq.Refrigerant_Type ? `<span><i class="fa-solid fa-snowflake mr-1 text-slate-400"></i>Ref: ${esc(eq.Refrigerant_Type)}</span>` : ''}
@@ -738,8 +741,12 @@
                     <input id="eq-serial" type="text" value="${esc(eq?.Serial || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
                 </div>
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Location / Area Served</label>
-                    <input id="eq-location" type="text" value="${esc(eq?.Location || '')}" placeholder="e.g., Main Roof, Mech Room" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <label class="block font-bold text-slate-700 mb-1">Equipment Location</label>
+                    <input id="eq-location" type="text" value="${esc(eq?.Equipment_Location || eq?.Location || '')}" placeholder="e.g., Main Roof, Mech Room" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div class="sm:col-span-2">
+                    <label class="block font-bold text-slate-700 mb-1">Area Served</label>
+                    <input id="eq-area-served" type="text" value="${esc(eq?.Area_Served || '')}" placeholder="e.g., East Wing, Lobby, 2nd Floor Offices" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Filter 1 Size / Type</label>
@@ -884,6 +891,8 @@
         if (!tag) return showToast('Unit Tag / Equipment ID is required.', 'error');
         if (!eqType) return showToast('Equipment Type is required.', 'error');
 
+        const eqLocation = document.getElementById('eq-location').value.trim();
+        const areaServed = document.getElementById('eq-area-served').value.trim();
         const f1Size = document.getElementById('eq-f1-size').value.trim();
         const f1Qty = document.getElementById('eq-f1-qty').value.trim();
         const b1Size = document.getElementById('eq-b1-size').value.trim();
@@ -897,7 +906,9 @@
             Manufacturer: document.getElementById('eq-make').value.trim(),
             Model: document.getElementById('eq-model').value.trim(),
             Serial: document.getElementById('eq-serial').value.trim(),
-            Location: document.getElementById('eq-location').value.trim(),
+            Equipment_Location: eqLocation,
+            Location: eqLocation,
+            Area_Served: areaServed,
             Filter_1_Size_Type: f1Size,
             Filter_1_Qty: f1Qty,
             Filter_2_Size_Type: document.getElementById('eq-f2-size').value.trim(),

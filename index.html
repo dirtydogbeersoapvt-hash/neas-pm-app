@@ -25,6 +25,8 @@
 
     let woSearch = '';
     let woStatusFilter = 'Active';
+    let woTechFilter = 'All';
+    let woSortBy = 'scheduledDate';
 
     // New Work Order modal state
     let newWoSiteSearch = '';
@@ -35,6 +37,13 @@
     let newWoNumber = '';
     let newWoDate = '';
     let newWoNotes = '';
+
+    const WO_STATUS_RANK = {
+        'Open': 1,
+        'In Progress': 2,
+        'Pending Office Review': 3,
+        'Approved & Closed': 4
+    };
 
     initPage({
         activePage: 'workorders',
@@ -83,6 +92,14 @@
         return sites.find(s => (s.siteKey || s.id) === siteKey || s.id === siteKey) || null;
     }
 
+    function getWoTechNames(wo) {
+        return Array.from(new Set(wo.assignedTechIds || []))
+            .map(id => users.find(u => u.id === id)?.name)
+            .filter(Boolean)
+            .sort((a, b) => a.localeCompare(b))
+            .join(', ');
+    }
+
     function refocusInput(id) {
         const el = document.getElementById(id);
         if (el) {
@@ -98,6 +115,32 @@
         return workOrders.filter(wo => Array.isArray(wo.assignedTechIds) && wo.assignedTechIds.includes(myId));
     }
 
+    function sortWorkOrdersList(list) {
+        return [...list].sort((a, b) => {
+            const aDate = String(a.scheduledDate || '9999-99-99');
+            const bDate = String(b.scheduledDate || '9999-99-99');
+
+            if (woSortBy === 'status') {
+                const aRank = WO_STATUS_RANK[a.status] || 99;
+                const bRank = WO_STATUS_RANK[b.status] || 99;
+                if (aRank !== bRank) return aRank - bRank;
+                return aDate.localeCompare(bDate) || String(a.woNumber || '').localeCompare(String(b.woNumber || ''), undefined, { numeric: true });
+            }
+
+            if (woSortBy === 'tech') {
+                const aTech = getWoTechNames(a) || 'zzzzzz';
+                const bTech = getWoTechNames(b) || 'zzzzzz';
+                const cmp = aTech.localeCompare(bTech);
+                if (cmp !== 0) return cmp;
+                return aDate.localeCompare(bDate) || String(a.woNumber || '').localeCompare(String(b.woNumber || ''), undefined, { numeric: true });
+            }
+
+            // Default: Scheduled Date (soonest first)
+            return aDate.localeCompare(bDate) ||
+                String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+        });
+    }
+
     function renderDashboard() {
         const main = document.getElementById('main-content');
         if (!main) return;
@@ -109,19 +152,30 @@
         const reviewCount = visible.filter(w => w.status === 'Pending Office Review').length;
         const closedCount = visible.filter(w => w.status === 'Approved & Closed').length;
 
-        const filtered = visible.filter(wo => {
+        const techFilterOptions = users
+            .filter(u => u.role === 'Field Technician' || workOrders.some(w => (w.assignedTechIds || []).includes(u.id)))
+            .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+
+        const filtered = sortWorkOrdersList(visible.filter(wo => {
             if (woStatusFilter === 'Active' && wo.status === 'Approved & Closed') return false;
             else if (woStatusFilter !== 'All' && woStatusFilter !== 'Active' && wo.status !== woStatusFilter) return false;
 
+            if (admin && woTechFilter !== 'All') {
+                const ids = Array.isArray(wo.assignedTechIds) ? wo.assignedTechIds : [];
+                if (woTechFilter === '__UNASSIGNED__') {
+                    if (ids.length > 0) return false;
+                } else if (!ids.includes(woTechFilter)) {
+                    return false;
+                }
+            }
+
             const site = getSiteByKey(wo.siteKey);
-            const techNames = (wo.assignedTechIds || [])
-                .map(id => users.find(u => u.id === id)?.name || '')
-                .join(' ');
+            const techNames = getWoTechNames(wo);
             return matchesSearchQuery([
                 wo.woNumber, wo.siteKey, site?.Customer_Name, site?.Site_Name,
                 site?.Site_Address, (wo.inspectionTypes || []).join(' '), techNames, wo.status
             ], woSearch);
-        });
+        }));
 
         main.innerHTML = `
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -144,14 +198,26 @@
                     <input id="wo-search-input" type="text" value="${esc(woSearch)}"
                         oninput="woSearch=this.value; renderDashboard(); refocusInput('wo-search-input');"
                         placeholder="Search WO #, customer, site, tech..."
-                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-72">
+                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-64">
                     <select onchange="woStatusFilter=this.value; renderDashboard();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
                         <option value="Active" ${woStatusFilter === 'Active' ? 'selected' : ''}>Active (Open + Review)</option>
                         <option value="Open" ${woStatusFilter === 'Open' ? 'selected' : ''}>Open</option>
                         <option value="In Progress" ${woStatusFilter === 'In Progress' ? 'selected' : ''}>In Progress</option>
                         <option value="Pending Office Review" ${woStatusFilter === 'Pending Office Review' ? 'selected' : ''}>Pending Office Review</option>
                         <option value="Approved & Closed" ${woStatusFilter === 'Approved & Closed' ? 'selected' : ''}>Approved &amp; Closed</option>
-                        <option value="All" ${woStatusFilter === 'All' ? 'selected' : ''}>All Work Orders</option>
+                        <option value="All" ${woStatusFilter === 'All' ? 'selected' : ''}>All Statuses</option>
+                    </select>
+                    ${admin ? `
+                        <select onchange="woTechFilter=this.value; renderDashboard();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                            <option value="All" ${woTechFilter === 'All' ? 'selected' : ''}>All Technicians</option>
+                            <option value="__UNASSIGNED__" ${woTechFilter === '__UNASSIGNED__' ? 'selected' : ''}>Unassigned</option>
+                            ${techFilterOptions.map(u => `<option value="${esc(u.id)}" ${woTechFilter === u.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}
+                        </select>
+                    ` : ''}
+                    <select onchange="woSortBy=this.value; renderDashboard();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="scheduledDate" ${woSortBy === 'scheduledDate' ? 'selected' : ''}>Sort: Scheduled Date</option>
+                        <option value="status" ${woSortBy === 'status' ? 'selected' : ''}>Sort: Status</option>
+                        <option value="tech" ${woSortBy === 'tech' ? 'selected' : ''}>Sort: Technician</option>
                     </select>
                 </div>
                 ${admin ? `
@@ -165,7 +231,7 @@
                 <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-500">
                     <i class="fa-solid fa-clipboard-list text-3xl text-slate-300 mb-2"></i>
                     <p class="text-sm font-extrabold text-slate-800">No Work Orders Found</p>
-                    <p class="mt-1">${admin ? 'Click <strong>New Work Order</strong> to create and assign a PM visit.' : 'Work Orders assigned to you will appear here automatically.'}</p>
+                    <p class="mt-1">${admin ? 'Adjust your filters or click <strong>New Work Order</strong> to create and assign a PM visit.' : 'Work Orders assigned to you matching these filters will appear here.'}</p>
                 </div>
             ` : `
                 <div class="space-y-3">
@@ -175,10 +241,7 @@
                         const doneCount = units.filter(u => u.completed).length;
                         const pct = units.length > 0 ? Math.round((doneCount / units.length) * 100) : 0;
                         const failCount = units.reduce((sum, u) => sum + (u.checklist || []).filter(c => c.status === 'Fail').length, 0);
-                        const techNames = Array.from(new Set(wo.assignedTechIds || []))
-                            .map(id => users.find(u => u.id === id)?.name)
-                            .filter(Boolean)
-                            .join(', ') || 'Unassigned';
+                        const techNames = getWoTechNames(wo) || 'Unassigned';
 
                         return `
                             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:border-slate-300 transition text-xs">
@@ -338,7 +401,6 @@
             }
         });
 
-        // If a non-Task-1 combined group has only a single task, promote its text cleanly
         checklist.forEach(item => {
             if (item.Task_Group_Mode === 'Combined_Checkbox' && item.Task_Order !== 1 && item.subTasks.length === 1) {
                 item.Task_Description = item.subTasks[0];

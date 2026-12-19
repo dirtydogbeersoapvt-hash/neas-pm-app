@@ -100,6 +100,11 @@
             .join(', ');
     }
 
+    function canDeleteWo(wo) {
+        if (!wo || !isAdmin()) return false;
+        return wo.status !== 'Pending Office Review' && wo.status !== 'Approved & Closed';
+    }
+
     function refocusInput(id) {
         const el = document.getElementById(id);
         if (el) {
@@ -135,7 +140,6 @@
                 return aDate.localeCompare(bDate) || String(a.woNumber || '').localeCompare(String(b.woNumber || ''), undefined, { numeric: true });
             }
 
-            // Default: Scheduled Date (soonest first)
             return aDate.localeCompare(bDate) ||
                 String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
         });
@@ -242,6 +246,7 @@
                         const pct = units.length > 0 ? Math.round((doneCount / units.length) * 100) : 0;
                         const failCount = units.reduce((sum, u) => sum + (u.checklist || []).filter(c => c.status === 'Fail').length, 0);
                         const techNames = getWoTechNames(wo) || 'Unassigned';
+                        const deletable = canDeleteWo(wo);
 
                         return `
                             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:border-slate-300 transition text-xs">
@@ -269,8 +274,8 @@
                                     <a href="workorder.html?id=${encodeURIComponent(wo.id)}" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm">
                                         <i class="fa-solid fa-arrow-right mr-1.5"></i>Open Work Order
                                     </a>
-                                    ${admin ? `
-                                        <button onclick="deleteWorkOrder('${esc(wo.id)}')" title="Delete Work Order" class="p-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50">
+                                    ${deletable ? `
+                                        <button onclick="openDeleteWoModal('${esc(wo.id)}')" title="Delete Work Order" class="p-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50">
                                             <i class="fa-solid fa-trash-can"></i>
                                         </button>
                                     ` : ''}
@@ -283,12 +288,97 @@
         `;
     }
 
-    async function deleteWorkOrder(woId) {
+    /* =====================================================================
+       PIN-PROTECTED WORK ORDER DELETION MODAL
+       ===================================================================== */
+    function openDeleteWoModal(woId) {
         const wo = workOrders.find(x => x.id === woId);
         if (!wo) return;
-        if (!confirm(`Delete Work Order #${wo.woNumber}? This cannot be undone.`)) return;
+        if (!canDeleteWo(wo)) {
+            return showToast('Work Orders cannot be deleted once submitted for Office Review.', 'error');
+        }
+
+        const site = getSiteByKey(wo.siteKey);
+        const siteLabel = site ? `${site.Customer_Name} — ${site.Site_Name}` : wo.siteKey;
+
+        const body = `
+            <div class="space-y-4 text-xs">
+                <div class="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 space-y-1">
+                    <div class="font-extrabold text-sm flex items-center gap-2 text-rose-700">
+                        <i class="fa-solid fa-triangle-exclamation"></i>
+                        <span>Permanently Delete WO #${esc(wo.woNumber)}?</span>
+                    </div>
+                    <p><strong>Site:</strong> ${esc(siteLabel)}</p>
+                    <p>This will permanently remove the Work Order and all attached unit inspection progress. This action cannot be undone.</p>
+                </div>
+
+                <form onsubmit="event.preventDefault(); confirmDeleteWorkOrder('${esc(woId)}');" class="space-y-2">
+                    <label for="del-wo-pin" class="block font-bold text-slate-700">
+                        Enter your Office Admin PIN (${esc(window.currentUserProfile?.name || 'Admin')}) to confirm:
+                    </label>
+                    <input id="del-wo-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off"
+                        placeholder="••••"
+                        class="w-full text-center tracking-[0.45em] text-lg font-mono font-extrabold rounded-xl border border-slate-300 px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-rose-500">
+                    <div id="del-wo-err" class="hidden text-xs font-bold text-rose-600 text-center"></div>
+                </form>
+            </div>
+        `;
+
+        const footer = `
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+            <button type="button" onclick="confirmDeleteWorkOrder('${esc(woId)}')" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-sm">
+                <i class="fa-solid fa-trash-can mr-1.5"></i>Confirm Delete
+            </button>
+        `;
+
+        openModal(`Delete Work Order #${wo.woNumber}`, body, footer, 'max-w-md');
+        setTimeout(() => {
+            const input = document.getElementById('del-wo-pin');
+            if (input) input.focus();
+        }, 40);
+    }
+
+    async function confirmDeleteWorkOrder(woId) {
+        const wo = workOrders.find(x => x.id === woId);
+        const errEl = document.getElementById('del-wo-err');
+        const pinInput = document.getElementById('del-wo-pin');
+
+        if (!wo) {
+            closeModal();
+            return;
+        }
+        if (!canDeleteWo(wo)) {
+            closeModal();
+            return showToast('This Work Order has already been submitted for review and cannot be deleted.', 'error');
+        }
+
+        const enteredPin = String(pinInput?.value || '').trim();
+        const myPin = String(window.currentUserProfile?.pin || '').trim();
+
+        if (!enteredPin) {
+            if (errEl) {
+                errEl.textContent = 'Please enter your PIN to confirm deletion.';
+                errEl.classList.remove('hidden');
+            }
+            if (pinInput) pinInput.focus();
+            return;
+        }
+
+        if (!myPin || enteredPin !== myPin) {
+            if (errEl) {
+                errEl.textContent = 'Incorrect PIN. Deletion cancelled.';
+                errEl.classList.remove('hidden');
+            }
+            if (pinInput) {
+                pinInput.value = '';
+                pinInput.focus();
+            }
+            return;
+        }
+
         try {
             await db.collection('workOrders').doc(woId).delete();
+            closeModal();
             showToast(`Work Order #${wo.woNumber} deleted.`, 'info');
         } catch (err) {
             showToast(err.message || 'Failed to delete Work Order.', 'error');
@@ -579,13 +669,14 @@
                             ${siteUnits.map(eq => {
                                 const taskCount = visitArr.length > 0 ? getMatchingTasksForUnit(eq, visitArr).length : 0;
                                 const isChecked = newWoSelectedEqIds.has(eq.id);
+                                const locInfo = [eq.Equipment_Location || eq.Location, eq.Area_Served].filter(Boolean).join(' • ');
                                 return `
                                     <label class="flex items-center justify-between gap-2 px-3 py-2 cursor-pointer hover:bg-slate-50">
                                         <div class="flex items-center gap-2.5 min-w-0">
                                             <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="toggleNewWoUnit('${esc(eq.id)}', this.checked)" class="rounded text-red-600">
                                             <span class="font-mono font-bold text-slate-900">${esc(eq.Equipment_ID)}</span>
                                             <span class="px-2 py-0.5 rounded bg-blue-50 text-blue-800 text-[10px] font-bold">${esc(eq.Equipment_Type)}</span>
-                                            ${eq.Location ? `<span class="text-[11px] text-slate-400 truncate">${esc(eq.Location)}</span>` : ''}
+                                            ${locInfo ? `<span class="text-[11px] text-slate-400 truncate">${esc(locInfo)}</span>` : ''}
                                         </div>
                                         <span class="text-[10px] font-bold shrink-0 ${taskCount > 0 ? 'text-emerald-700' : 'text-slate-400'}">
                                             ${visitArr.length === 0 ? 'Select visit type' : (taskCount > 0 ? `${taskCount} task${taskCount === 1 ? '' : 's'}` : 'No matching tasks')}

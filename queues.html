@@ -30,11 +30,23 @@
     let users = [];
 
     let activeTab = getHashTab();
+
+    // Fail Queue filters & sort
     let defStatusFilter = 'Open';
+    let defTechFilter = 'All';
+    let defSortBy = 'status';
     let defSearch = '';
+
+    // Office Review filters & sort
     let reviewFilter = 'Pending Office Review';
+    let reviewTechFilter = 'All';
+    let reviewSortBy = 'status';
     let reviewSearch = '';
+
+    // Change Queue filters & sort
     let changeStatusFilter = 'Pending';
+    let changeTechFilter = 'All';
+    let changeSortBy = 'status';
     let changeSearch = '';
 
     const CHANGE_FIELDS = [
@@ -48,16 +60,35 @@
         ['Belt_Qty', 'Belt Qty']
     ];
 
+    const DEF_STATUS_RANK = {
+        'Open': 1,
+        'Quoted / In Progress': 2,
+        'Resolved': 3
+    };
+
+    const WO_STATUS_RANK = {
+        'Pending Office Review': 1,
+        'In Progress': 2,
+        'Open': 3,
+        'Approved & Closed': 4
+    };
+
+    const CHANGE_STATUS_RANK = {
+        'Pending': 1,
+        'Approved': 2,
+        'Rejected': 3
+    };
+
     function getHashTab() {
         const h = (window.location.hash || '').replace('#', '').toLowerCase();
         if (h === 'review' || h === 'changes' || h === 'deficiencies') return h;
-        return 'deficiencies';
+        return 'review';
     }
 
     initPage({
         activePage: activeTab,
         title: 'Queues & Office Review',
-        subtitle: 'Track failed inspection items, approve completed Work Orders, and review equipment & site map updates.',
+        subtitle: 'Approve completed Work Orders, review equipment & site map updates, and track failed inspection items.',
         adminOnly: false,
         onReady: () => {
             if (!isAdmin() && (activeTab === 'review' || activeTab === 'changes')) {
@@ -108,6 +139,11 @@
             renderQueuesPage();
         }, (err) => console.error(err));
 
+        db.collection('sites').onSnapshot((snap) => {
+            sites = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            renderQueuesPage();
+        }, (err) => console.error(err));
+
         if (isAdmin()) {
             db.collection('changeQueue').onSnapshot((snap) => {
                 changeQueue = snap.docs.map(d => ({ id: d.id, ...d.data() }))
@@ -115,16 +151,47 @@
                 renderQueuesPage();
             }, (err) => console.error(err));
 
-            db.collection('sites').onSnapshot((snap) => {
-                sites = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-                renderQueuesPage();
-            });
-
             db.collection('users').onSnapshot((snap) => {
                 users = snap.docs.map(d => ({ id: d.id, ...d.data() }));
                 renderQueuesPage();
-            });
+            }, (err) => console.error(err));
         }
+    }
+
+    function getCustomerAndSite(siteKey, fallbackLabel = '') {
+        const s = sites.find(x => (x.siteKey || x.id) === siteKey || x.id === siteKey);
+        if (s) {
+            return {
+                customer: String(s.Customer_Name || siteKey || '').trim(),
+                site: String(s.Site_Name || s.Customer_Name || siteKey || '').trim()
+            };
+        }
+        const raw = String(fallbackLabel || siteKey || '').trim();
+        const parts = raw.split(/\s+[—–-]\s+/);
+        if (parts.length >= 2) {
+            return { customer: parts[0].trim(), site: parts.slice(1).join(' — ').trim() };
+        }
+        return { customer: raw, site: raw };
+    }
+
+    function getWoTechNames(wo) {
+        return Array.from(new Set(wo?.assignedTechIds || []))
+            .map(id => users.find(u => u.id === id)?.name)
+            .filter(Boolean)
+            .sort((a, b) => a.localeCompare(b))
+            .join(', ');
+    }
+
+    function getTechNameOptions(extraNames = []) {
+        const set = new Set();
+        users.forEach(u => {
+            if (u.role === 'Field Technician' && u.name) set.add(u.name.trim());
+        });
+        extraNames.forEach(n => {
+            const clean = String(n || '').trim();
+            if (clean) set.add(clean);
+        });
+        return Array.from(set).sort((a, b) => a.localeCompare(b));
     }
 
     function getVisibleDeficiencies() {
@@ -136,7 +203,7 @@
                 .filter(wo => Array.isArray(wo.assignedTechIds) && wo.assignedTechIds.includes(myId))
                 .map(wo => wo.id)
         );
-        return deficiencies.filter(d => myWoIds.has(d.woId) || d.reportedBy === myName);
+        return deficiencies.filter(d => myWoIds.has(d.woId) || (myName && d.reportedBy === myName));
     }
 
     function renderQueuesPage() {
@@ -144,7 +211,10 @@
         if (!main) return;
 
         const admin = isAdmin();
-        const openDefCount = getVisibleDeficiencies().filter(d => (d.status || 'Open') === 'Open').length;
+        const activeDefCount = getVisibleDeficiencies().filter(d => {
+            const st = d.status || 'Open';
+            return st === 'Open' || st === 'Quoted / In Progress';
+        }).length;
         const pendingReviewCount = workOrders.filter(w => w.status === 'Pending Office Review').length;
         const pendingChangeCount = changeQueue.filter(c => (c.status || 'Pending') === 'Pending').length;
 
@@ -154,7 +224,7 @@
                 <button onclick="switchTab('${id}')" class="px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition ${on ? 'bg-slate-900 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
                     <i class="fa-solid ${icon}"></i>
                     <span>${label}</span>
-                    <span class="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${on ? 'bg-white/20 text-white' : badgeCls}">${count}</span>
+                    ${count > 0 ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${on ? 'bg-white/20 text-white' : badgeCls}">${count}</span>` : ''}
                 </button>
             `;
         };
@@ -165,9 +235,9 @@
 
         main.innerHTML = `
             <div class="flex flex-wrap items-center gap-2">
-                ${tabBtn('deficiencies', 'fa-triangle-exclamation', 'Deficiency / Fail Queue', openDefCount, openDefCount > 0 ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600')}
-                ${admin ? tabBtn('review', 'fa-file-pdf', 'Office Review', pendingReviewCount, pendingReviewCount > 0 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600') : ''}
-                ${admin ? tabBtn('changes', 'fa-code-pull-request', 'Change Queue', pendingChangeCount, pendingChangeCount > 0 ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-600') : ''}
+                ${admin ? tabBtn('review', 'fa-file-pdf', 'Office Review', pendingReviewCount, 'bg-amber-100 text-amber-800') : ''}
+                ${admin ? tabBtn('changes', 'fa-code-pull-request', 'Change Queue', pendingChangeCount, 'bg-blue-100 text-blue-800') : ''}
+                ${tabBtn('deficiencies', 'fa-triangle-exclamation', 'Fail Queue', activeDefCount, 'bg-rose-100 text-rose-700')}
             </div>
             ${bodyHtml}
         `;
@@ -201,19 +271,44 @@
     }
 
     /* =====================================================================
-       TAB 1: DEFICIENCY / FAIL QUEUE
+       TAB 1: FAIL QUEUE (DEFICIENCIES)
        ===================================================================== */
     function renderDeficienciesTab() {
         const admin = isAdmin();
         const visible = getVisibleDeficiencies();
-        const filtered = visible.filter(d => {
-            const st = d.status || 'Open';
-            if (defStatusFilter !== 'All' && st !== defStatusFilter) return false;
-            return matchesSearchQuery([
-                d.woNumber, d.customerSite, d.siteKey, d.equipmentTag,
-                d.equipmentType, d.taskDescription, d.notes, d.reportedBy
-            ], defSearch);
-        });
+        const techOptions = getTechNameOptions(visible.map(d => d.reportedBy));
+
+        const filtered = visible
+            .filter(d => {
+                const st = d.status || 'Open';
+                if (defStatusFilter === 'Active' && st === 'Resolved') return false;
+                else if (defStatusFilter !== 'All' && defStatusFilter !== 'Active' && st !== defStatusFilter) return false;
+                if (admin && defTechFilter !== 'All' && String(d.reportedBy || '').trim() !== defTechFilter) return false;
+                return matchesSearchQuery([
+                    d.woNumber, d.customerSite, d.siteKey, d.equipmentTag,
+                    d.equipmentType, d.taskDescription, d.notes, d.reportedBy
+                ], defSearch);
+            })
+            .sort((a, b) => {
+                const aCs = getCustomerAndSite(a.siteKey, a.customerSite);
+                const bCs = getCustomerAndSite(b.siteKey, b.customerSite);
+                if (defSortBy === 'customer') {
+                    return aCs.customer.localeCompare(bCs.customer) || aCs.site.localeCompare(bCs.site);
+                }
+                if (defSortBy === 'site') {
+                    return aCs.site.localeCompare(bCs.site) || aCs.customer.localeCompare(bCs.customer);
+                }
+                if (defSortBy === 'tech') {
+                    return String(a.reportedBy || 'zzzz').localeCompare(String(b.reportedBy || 'zzzz')) ||
+                        String(b.reportedAt || '').localeCompare(String(a.reportedAt || ''));
+                }
+                if (defSortBy === 'newest') {
+                    return String(b.reportedAt || '').localeCompare(String(a.reportedAt || ''));
+                }
+                const aRank = DEF_STATUS_RANK[a.status || 'Open'] || 99;
+                const bRank = DEF_STATUS_RANK[b.status || 'Open'] || 99;
+                return (aRank - bRank) || String(b.reportedAt || '').localeCompare(String(a.reportedAt || ''));
+            });
 
         const statusBadge = (st) => {
             if (st === 'Resolved') return 'bg-emerald-100 text-emerald-800';
@@ -227,15 +322,29 @@
                     <input id="def-search" type="text" value="${esc(defSearch)}"
                         oninput="defSearch=this.value; renderQueuesPage(); refocusInput('def-search');"
                         placeholder="Search WO #, site, unit, task, notes..."
-                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-72">
+                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-64">
                     <select onchange="defStatusFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
                         <option value="Open" ${defStatusFilter === 'Open' ? 'selected' : ''}>Open</option>
+                        <option value="Active" ${defStatusFilter === 'Active' ? 'selected' : ''}>Open &amp; In Progress</option>
                         <option value="Quoted / In Progress" ${defStatusFilter === 'Quoted / In Progress' ? 'selected' : ''}>Quoted / In Progress</option>
                         <option value="Resolved" ${defStatusFilter === 'Resolved' ? 'selected' : ''}>Resolved</option>
                         <option value="All" ${defStatusFilter === 'All' ? 'selected' : ''}>All Statuses</option>
                     </select>
+                    ${admin ? `
+                        <select onchange="defTechFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                            <option value="All" ${defTechFilter === 'All' ? 'selected' : ''}>All Technicians</option>
+                            ${techOptions.map(name => `<option value="${esc(name)}" ${defTechFilter === name ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+                        </select>
+                    ` : ''}
+                    <select onchange="defSortBy=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="status" ${defSortBy === 'status' ? 'selected' : ''}>Sort: Status</option>
+                        <option value="customer" ${defSortBy === 'customer' ? 'selected' : ''}>Sort: Customer Name</option>
+                        <option value="site" ${defSortBy === 'site' ? 'selected' : ''}>Sort: Site Name</option>
+                        <option value="tech" ${defSortBy === 'tech' ? 'selected' : ''}>Sort: Technician</option>
+                        <option value="newest" ${defSortBy === 'newest' ? 'selected' : ''}>Sort: Newest First</option>
+                    </select>
                 </div>
-                <div class="text-slate-500 font-semibold">${filtered.length} deficienc${filtered.length === 1 ? 'y' : 'ies'} shown</div>
+                <div class="text-slate-500 font-semibold">${filtered.length} deficienc${filtered.length === 1 ? 'y' : 'ies'}</div>
             </div>
 
             ${filtered.length === 0 ? `
@@ -355,27 +464,75 @@
        TAB 2: OFFICE REVIEW (WORK ORDERS)
        ===================================================================== */
     function renderReviewTab() {
-        const filtered = workOrders.filter(wo => {
-            if (reviewFilter !== 'All' && wo.status !== reviewFilter) return false;
-            const site = sites.find(s => s.id === wo.siteKey || s.siteKey === wo.siteKey);
-            return matchesSearchQuery([
-                wo.woNumber, wo.siteKey, site?.Customer_Name, site?.Site_Name,
-                (wo.inspectionTypes || []).join(' '), wo.submittedBy
-            ], reviewSearch);
-        });
+        const techFilterUsers = users
+            .filter(u => u.role === 'Field Technician' || workOrders.some(w => (w.assignedTechIds || []).includes(u.id)))
+            .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+
+        const filtered = workOrders
+            .filter(wo => {
+                if (reviewFilter !== 'All' && wo.status !== reviewFilter) return false;
+                if (reviewTechFilter !== 'All') {
+                    const ids = Array.isArray(wo.assignedTechIds) ? wo.assignedTechIds : [];
+                    if (reviewTechFilter === '__UNASSIGNED__') {
+                        if (ids.length > 0) return false;
+                    } else if (!ids.includes(reviewTechFilter)) {
+                        return false;
+                    }
+                }
+                const cs = getCustomerAndSite(wo.siteKey);
+                const techNames = getWoTechNames(wo);
+                return matchesSearchQuery([
+                    wo.woNumber, wo.siteKey, cs.customer, cs.site,
+                    (wo.inspectionTypes || []).join(' '), wo.submittedBy, techNames
+                ], reviewSearch);
+            })
+            .sort((a, b) => {
+                const aCs = getCustomerAndSite(a.siteKey);
+                const bCs = getCustomerAndSite(b.siteKey);
+                if (reviewSortBy === 'customer') {
+                    return aCs.customer.localeCompare(bCs.customer) || aCs.site.localeCompare(bCs.site);
+                }
+                if (reviewSortBy === 'site') {
+                    return aCs.site.localeCompare(bCs.site) || aCs.customer.localeCompare(bCs.customer);
+                }
+                if (reviewSortBy === 'tech') {
+                    const aTech = getWoTechNames(a) || 'zzzz';
+                    const bTech = getWoTechNames(b) || 'zzzz';
+                    return aTech.localeCompare(bTech) || String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+                }
+                if (reviewSortBy === 'newest') {
+                    return String(b.submittedAt || b.updatedAt || b.createdAt || '').localeCompare(String(a.submittedAt || a.updatedAt || a.createdAt || ''));
+                }
+                const aRank = WO_STATUS_RANK[a.status] || 99;
+                const bRank = WO_STATUS_RANK[b.status] || 99;
+                return (aRank - bRank) || String(b.submittedAt || b.updatedAt || b.createdAt || '').localeCompare(String(a.submittedAt || a.updatedAt || a.createdAt || ''));
+            });
 
         return `
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
                     <input id="rev-search" type="text" value="${esc(reviewSearch)}"
                         oninput="reviewSearch=this.value; renderQueuesPage(); refocusInput('rev-search');"
-                        placeholder="Search WO #, customer, site..."
-                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-72">
+                        placeholder="Search WO #, customer, site, tech..."
+                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-64">
                     <select onchange="reviewFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
                         <option value="Pending Office Review" ${reviewFilter === 'Pending Office Review' ? 'selected' : ''}>Pending Office Review</option>
                         <option value="Approved & Closed" ${reviewFilter === 'Approved & Closed' ? 'selected' : ''}>Approved &amp; Closed</option>
                         <option value="In Progress" ${reviewFilter === 'In Progress' ? 'selected' : ''}>In Progress</option>
+                        <option value="Open" ${reviewFilter === 'Open' ? 'selected' : ''}>Open</option>
                         <option value="All" ${reviewFilter === 'All' ? 'selected' : ''}>All Work Orders</option>
+                    </select>
+                    <select onchange="reviewTechFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="All" ${reviewTechFilter === 'All' ? 'selected' : ''}>All Technicians</option>
+                        <option value="__UNASSIGNED__" ${reviewTechFilter === '__UNASSIGNED__' ? 'selected' : ''}>Unassigned</option>
+                        ${techFilterUsers.map(u => `<option value="${esc(u.id)}" ${reviewTechFilter === u.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}
+                    </select>
+                    <select onchange="reviewSortBy=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="status" ${reviewSortBy === 'status' ? 'selected' : ''}>Sort: Status</option>
+                        <option value="customer" ${reviewSortBy === 'customer' ? 'selected' : ''}>Sort: Customer Name</option>
+                        <option value="site" ${reviewSortBy === 'site' ? 'selected' : ''}>Sort: Site Name</option>
+                        <option value="tech" ${reviewSortBy === 'tech' ? 'selected' : ''}>Sort: Technician</option>
+                        <option value="newest" ${reviewSortBy === 'newest' ? 'selected' : ''}>Sort: Newest First</option>
                     </select>
                 </div>
                 <div class="text-slate-500 font-semibold">${filtered.length} work order(s)</div>
@@ -394,10 +551,7 @@
                         const units = wo.unitInspections || [];
                         const doneCount = units.filter(u => u.completed).length;
                         const failCount = units.reduce((sum, u) => sum + (u.checklist || []).filter(c => c.status === 'Fail').length, 0);
-                        const techNames = Array.from(new Set(wo.assignedTechIds || []))
-                            .map(id => users.find(u => u.id === id)?.name)
-                            .filter(Boolean)
-                            .join(', ') || 'Unassigned';
+                        const techNames = getWoTechNames(wo) || 'Unassigned';
 
                         return `
                             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs">
@@ -467,18 +621,41 @@
        TAB 3: EQUIPMENT & SITE MAP CHANGE QUEUE + HISTORY EXPORTS
        ===================================================================== */
     function getFilteredChanges() {
-        return changeQueue.filter(c => {
-            const st = c.status || 'Pending';
-            if (changeStatusFilter !== 'All' && st !== changeStatusFilter) return false;
-            return matchesSearchQuery([
-                c.woNumber, c.customerSite, c.siteKey, c.equipmentTag,
-                c.equipmentType, c.mapName, c.submittedBy, c.techNote, c.reviewedBy
-            ], changeSearch);
-        });
+        return changeQueue
+            .filter(c => {
+                const st = c.status || 'Pending';
+                if (changeStatusFilter !== 'All' && st !== changeStatusFilter) return false;
+                if (changeTechFilter !== 'All' && String(c.submittedBy || '').trim() !== changeTechFilter) return false;
+                return matchesSearchQuery([
+                    c.woNumber, c.customerSite, c.siteKey, c.equipmentTag,
+                    c.equipmentType, c.mapName, c.submittedBy, c.techNote, c.reviewedBy
+                ], changeSearch);
+            })
+            .sort((a, b) => {
+                const aCs = getCustomerAndSite(a.siteKey, a.customerSite);
+                const bCs = getCustomerAndSite(b.siteKey, b.customerSite);
+                if (changeSortBy === 'customer') {
+                    return aCs.customer.localeCompare(bCs.customer) || aCs.site.localeCompare(bCs.site);
+                }
+                if (changeSortBy === 'site') {
+                    return aCs.site.localeCompare(bCs.site) || aCs.customer.localeCompare(bCs.customer);
+                }
+                if (changeSortBy === 'tech') {
+                    return String(a.submittedBy || 'zzzz').localeCompare(String(b.submittedBy || 'zzzz')) ||
+                        String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''));
+                }
+                if (changeSortBy === 'newest') {
+                    return String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''));
+                }
+                const aRank = CHANGE_STATUS_RANK[a.status || 'Pending'] || 99;
+                const bRank = CHANGE_STATUS_RANK[b.status || 'Pending'] || 99;
+                return (aRank - bRank) || String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''));
+            });
     }
 
     function renderChangesTab() {
         const filtered = getFilteredChanges();
+        const techOptions = getTechNameOptions(changeQueue.map(c => c.submittedBy));
 
         const statusBadge = (st) => {
             if (st === 'Approved') return 'bg-emerald-100 text-emerald-800';
@@ -492,12 +669,23 @@
                     <input id="chg-search" type="text" value="${esc(changeSearch)}"
                         oninput="changeSearch=this.value; renderQueuesPage(); refocusInput('chg-search');"
                         placeholder="Search site, unit, map, tech, WO #..."
-                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-64">
+                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-56">
                     <select onchange="changeStatusFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
                         <option value="Pending" ${changeStatusFilter === 'Pending' ? 'selected' : ''}>Pending Approval</option>
                         <option value="Approved" ${changeStatusFilter === 'Approved' ? 'selected' : ''}>Approved History</option>
                         <option value="Rejected" ${changeStatusFilter === 'Rejected' ? 'selected' : ''}>Rejected History</option>
                         <option value="All" ${changeStatusFilter === 'All' ? 'selected' : ''}>All Change History</option>
+                    </select>
+                    <select onchange="changeTechFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="All" ${changeTechFilter === 'All' ? 'selected' : ''}>All Technicians</option>
+                        ${techOptions.map(name => `<option value="${esc(name)}" ${changeTechFilter === name ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+                    </select>
+                    <select onchange="changeSortBy=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="status" ${changeSortBy === 'status' ? 'selected' : ''}>Sort: Status</option>
+                        <option value="customer" ${changeSortBy === 'customer' ? 'selected' : ''}>Sort: Customer Name</option>
+                        <option value="site" ${changeSortBy === 'site' ? 'selected' : ''}>Sort: Site Name</option>
+                        <option value="tech" ${changeSortBy === 'tech' ? 'selected' : ''}>Sort: Technician</option>
+                        <option value="newest" ${changeSortBy === 'newest' ? 'selected' : ''}>Sort: Newest First</option>
                     </select>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
@@ -834,6 +1022,10 @@
             Model: newV.Model || '',
             Serial: newV.Serial || '',
             Location: newV.Location || '',
+            Filter_1_Size_Type: newV.Filter_Size || '',
+            Filter_1_Qty: newV.Filter_Qty || '',
+            Belt_1_Size: newV.Belt_Size || '',
+            Belt_1_Qty: newV.Belt_Qty || '',
             Filter_Size: newV.Filter_Size || '',
             Filter_Qty: newV.Filter_Qty || '',
             Belt_Size: newV.Belt_Size || '',

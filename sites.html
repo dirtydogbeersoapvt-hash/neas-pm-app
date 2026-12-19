@@ -253,8 +253,8 @@
                                         <i class="fa-solid fa-map mr-1 text-blue-600"></i>Site Maps (${currentSiteMaps.length})
                                     </span>
                                     <label class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer transition">
-                                        <i class="fa-solid fa-upload mr-1.5"></i>Upload Map (PDF / JPG)
-                                        <input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" class="hidden" onchange="handleSiteMapUpload(event)">
+                                        <i class="fa-solid fa-upload mr-1.5"></i>Upload Site Map
+                                        <input type="file" accept="image/*,application/pdf" class="hidden" onchange="handleSiteMapUpload(event)">
                                     </label>
                                 </div>
 
@@ -413,7 +413,7 @@
         const isImage = file.type.startsWith('image/');
 
         if (!isPdf && !isImage) {
-            return showToast('Please upload a PDF or JPEG/PNG image file.', 'error');
+            return showToast('Please upload a PDF or image file.', 'error');
         }
 
         try {
@@ -424,7 +424,7 @@
             if (isPdf) {
                 dataUrl = await readFileAsDataUrl(file);
                 if (dataUrl.length > 950000) {
-                    return showToast('PDF is too large for Firestore (max ~700 KB). Compress the PDF or upload it as a JPEG.', 'error');
+                    return showToast('PDF is too large for Firestore (max ~700 KB). Compress the PDF or upload it as an image.', 'error');
                 }
             } else {
                 dataUrl = await compressImageToDataUrl(file, 1600, 0.80);

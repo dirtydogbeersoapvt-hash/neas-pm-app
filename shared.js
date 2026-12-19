@@ -2,12 +2,12 @@
    1. FIREBASE CONFIGURATION (PASTE YOUR KEYS HERE)
    ===================================================================== */
 const FIREBASE_CONFIG = {
-    apiKey: "AIzaSyDDZFIH-4EkZ3vXvRvKkQPEOwzk1_MuxZ0",
-  authDomain: "neas-pm-report-manager.firebaseapp.com",
-  projectId: "neas-pm-report-manager",
-  storageBucket: "neas-pm-report-manager.firebasestorage.app",
-  messagingSenderId: "1015685833636",
-  appId: "1:1015685833636:web:390c4486539e9c9e985731"
+    apiKey: "PASTE_YOUR_API_KEY",
+    authDomain: "PASTE_YOUR_AUTH_DOMAIN",
+    projectId: "PASTE_YOUR_PROJECT_ID",
+    storageBucket: "PASTE_YOUR_STORAGE_BUCKET",
+    messagingSenderId: "PASTE_YOUR_MESSAGING_SENDER_ID",
+    appId: "PASTE_YOUR_APP_ID"
 };
 
 const COMPANY_INFO = {
@@ -19,7 +19,6 @@ const COMPANY_INFO = {
 
 const SESSION_KEY = 'neas_pm_user_id';
 
-// Initialize Firebase & Offline Persistence
 if (!firebase.apps.length) {
     firebase.initializeApp(FIREBASE_CONFIG);
 }
@@ -35,6 +34,7 @@ db.enablePersistence({ synchronizeTabs: true }).catch((err) => {
 
 window.currentUserProfile = null;
 window._pendingPageConfig = null;
+window._shellListenersBound = false;
 
 function isAdmin() {
     return Boolean(window.currentUserProfile && window.currentUserProfile.role === 'Office Admin');
@@ -63,12 +63,13 @@ function todayStr() {
 
 function formatDate(dStr) {
     if (!dStr) return '—';
+    const raw = String(dStr);
     try {
-        const d = new Date(dStr + (dStr.length === 10 ? 'T12:00:00' : ''));
-        if (isNaN(d.getTime())) return dStr;
+        const d = new Date(raw + (raw.length === 10 ? 'T12:00:00' : ''));
+        if (isNaN(d.getTime())) return raw;
         return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
     } catch {
-        return dStr;
+        return raw;
     }
 }
 
@@ -207,7 +208,6 @@ function mountAppShell(activePage, title, subtitle) {
 
     document.body.innerHTML = `
         <div id="app-shell" class="min-h-screen flex flex-col lg:flex-row">
-            <!-- Mobile Top Bar -->
             <div class="lg:hidden bg-slate-900 text-white px-4 py-3 flex items-center justify-between sticky top-0 z-30 shadow-md">
                 <div class="flex items-center gap-2.5">
                     ${getCompanyLogoSvg('w-8 h-8')}
@@ -223,7 +223,6 @@ function mountAppShell(activePage, title, subtitle) {
 
             <div id="mobile-sidebar-backdrop" onclick="toggleMobileSidebar(false)" class="fixed inset-0 bg-slate-950/60 z-30 hidden lg:hidden"></div>
 
-            <!-- Left Sidebar -->
             <aside id="app-sidebar" class="fixed lg:sticky top-0 left-0 z-40 h-screen w-64 shrink-0 bg-slate-900 text-slate-100 flex flex-col justify-between shadow-xl transform -translate-x-full lg:translate-x-0 transition-transform duration-200">
                 <div class="flex flex-col flex-1 min-h-0">
                     <div class="p-5 border-b border-slate-800">
@@ -257,7 +256,6 @@ function mountAppShell(activePage, title, subtitle) {
                 </div>
             </aside>
 
-            <!-- Main Column -->
             <div class="flex-1 flex flex-col min-w-0">
                 <header class="bg-white border-b border-slate-200 px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 sticky top-[56px] lg:top-0 z-20">
                     <div>
@@ -283,7 +281,6 @@ function mountAppShell(activePage, title, subtitle) {
             </div>
         </div>
 
-        <!-- Modal -->
         <div id="modal-backdrop" class="fixed inset-0 bg-slate-950/60 backdrop-blur-[1px] z-50 hidden flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
             <div id="modal-dialog" class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden my-auto">
                 <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
@@ -295,17 +292,19 @@ function mountAppShell(activePage, title, subtitle) {
             </div>
         </div>
 
-        <!-- Print & Toast Containers -->
         <div id="print-container" class="hidden p-8 bg-white text-slate-900"></div>
         <div id="toast-container" class="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] pointer-events-none"></div>
     `;
 
     updateNetworkStatus();
-    window.addEventListener('online', updateNetworkStatus);
-    window.addEventListener('offline', updateNetworkStatus);
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') closeModal();
-    });
+    if (!window._shellListenersBound) {
+        window.addEventListener('online', updateNetworkStatus);
+        window.addEventListener('offline', updateNetworkStatus);
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') closeModal();
+        });
+        window._shellListenersBound = true;
+    }
 }
 
 function renderPinScreen(isFirstSetup = false) {

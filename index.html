@@ -1,1 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PM Work Orders — New England Air Systems</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background-color: #f1f5f9; color: #0f172a; }
+    </style>
 
+    <!-- Firebase Compat SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+    <script src="shared.js"></script>
+</head>
+<body class="antialiased">
+<script>
+    let workOrders = [];
+    let sites = [];
+    let equipment = [];
+    let tasks = [];
+    let users = [];
+    let statusFilter = 'All';
+
+    initPage({
+        activePage: 'workorders',
+        title: 'PM Work Orders',
+        subtitle: 'Preventive maintenance schedules, unit checklists, and field reporting.',
+        onReady: () => {
+            subscribeToData();
+        }
+    });
+
+    function subscribeToData() {
+        // Real-time listener for Work Orders
+        db.collection('workOrders').orderBy('createdAt', 'desc').onSnapshot((snap) => {
+            workOrders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            renderWorkOrders();
+        }, (err) => {
+            console.error(err);
+            showToast('Failed to load Work Orders from Firebase.', 'error');
+        });
+
+        // Supporting collections for site names, tech names, and New WO modal
+        db.collection('sites').onSnapshot((snap) => {
+            sites = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            renderWorkOrders();
+        });
+        db.collection('equipment').onSnapshot((snap) => {
+            equipment = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        });
+        db.collection('tasks').onSnapshot((snap) => {
+            tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        });
+        db.collection('users').onSnapshot((snap) => {
+            users = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            renderWorkOrders();
+        });
+    }
+
+    function getVisibleWorkOrders() {
+        if (isAdmin()) return workOrders;
+        const myId = window.currentUserProfile?.id;
+        return workOrders.filter(wo => Array.isArray(wo.assignedTechIds) && wo.assignedTechIds.includes(myId));
+    }
+
+    function renderWorkOrders() {
+        const main = document.getElementById('main-content');
+        if (!main) return;
+
+        const admin = isAdmin();
+        const visible = getVisibleWorkOrders();
+        const filtered = visible.filter(w => statusFilter === 'All' || w.status === statusFilter);
+
+        main.innerHTML = `
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-base font-extrabold text-slate-900">PM Work Orders (${visible.length})</h2>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <select onchange="statusFilter=this.value; renderWorkOrders();" class="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white">
+                        <option value="All" ${statusFilter === 'All' ? 'selected' : ''}>All Statuses</option>
+                        <option value="Open" ${statusFilter === 'Open' ? 'selected' : ''}>Open</option>
+                        <option value="In Progress" ${statusFilter === 'In Progress' ? 'selected' : ''}>In Progress</option>
+                        <option value="Pending Office Review" ${statusFilter === 'Pending Office Review' ? 'selected' : ''}>Pending Office Review</option>
+                        <option value="Approved & Closed" ${statusFilter === 'Approved & Closed' ? 'selected' : ''}>Approved &amp; Closed</option>
+                    </select>
+                    ${admin ? `
+                        <button onclick="openNewWorkOrderModal()" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm">
+                            <i class="fa-solid fa-plus mr-1.5"></i>New Work Order
+                        </button>
+                    ` : ''}
+                </div>
+            </div>
+
+            ${filtered.length === 0 ? `
+                <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs">
+                    <i class="fa-solid fa-clipboard-list text-3xl text-slate-300 mb-3"></i>
+                    <p class="text-sm font-extrabold text-slate-800">${visible.length === 0 ? 'No PM Work Orders Yet' : 'No Work Orders Match This Filter'}</p>
+                    <p class="text-slate-500 mt-1 mb-4">
+                        ${admin
+                            ? (sites.length === 0
+                                ? 'Start by adding or importing your Sites, Equipment, and Tasks.'
+                                : 'Create a new PM Work Order to assign technicians and start equipment inspections.')
+                            : 'No work orders are currently assigned to you.'}
+                    </p>
+                    ${admin ? `
+                        <div class="flex flex-wrap items-center justify-center gap-2">
+                            ${sites.length > 0
+                                ? `<button onclick="openNewWorkOrderModal()" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold"><i class="fa-solid fa-plus mr-1.5"></i>Create New Work Order</button>`
+                                : `<a href="sites.html" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold"><i class="fa-solid fa-building mr-1.5"></i>Go to Sites &amp; Contracts</a>
+                                   <a href="admin.html#import" class="px-4 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold"><i class="fa-solid fa-file-csv mr-1.5"></i>Import CSVs</a>`
+                            }
+                        </div>
+                    ` : ''}
+                </div>
+            ` : `
+                <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    ${filtered.map(wo => {
+                        const site = sites.find(s => s.id === wo.siteKey || s.siteKey === wo.siteKey);
+                        const techNames = Array.from(new Set(wo.assignedTechIds || []))
+                            .map(id => users.find(u => u.id === id)?.name)
+                            .filter(Boolean)
+                            .join(', ') || 'Unassigned';
+                        const units = wo.unitInspections || [];
+                        const doneUnits = units.filter(u => u.completed).length;
+
+                        return `
+                            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition p-4 flex flex-col justify-between gap-3">
+                                <div class="space-y-2.5">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <div class="flex items-center gap-2">
+                                            <span class="font-mono text-sm font-extrabold text-blue-600">${esc(wo.woNumber)}</span>
+                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${getStatusBadgeClass(wo.status)}">${esc(wo.status)}</span>
+                                        </div>
+                                        ${admin ? `<button onclick="confirmDeleteWorkOrder('${esc(wo.id)}')" title="Delete Work Order" class="text-slate-400 hover:text-rose-600 text-xs p-1"><i class="fa-solid fa-trash-can"></i></button>` : ''}
+                                    </div>
+
+                                    <div>
+                                        <h3 class="text-sm font-extrabold text-slate-900">${esc(site ? `${site.Customer_Name} — ${site.Site_Name}` : wo.siteKey)}</h3>
+                                        ${site?.Site_Address ? `<p class="text-[11px] text-slate-500 mt-0.5"><i class="fa-solid fa-location-dot mr-1 text-slate-400"></i>${esc(site.Site_Address)}</p>` : ''}
+                                    </div>
+
+                                    <div class="flex flex-wrap gap-1.5">
+                                        ${Array.from(new Set(wo.inspectionTypes || [])).map(t => `<span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">${esc(t)}</span>`).join('')}
+                                    </div>
+
+                                    <div class="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-[11px]">
+                                        <div><span class="text-slate-400 block">Scheduled</span><span class="font-bold text-slate-800">${esc(formatDate(wo.scheduledDate))}</span></div>
+                                        <div><span class="text-slate-400 block">Assigned Tech</span><span class="font-bold text-slate-800">${esc(techNames)}</span></div>
+                                        <div><span class="text-slate-400 block">Units Done</span><span class="font-bold text-slate-800">${doneUnits} / ${units.length}</span></div>
+                                    </div>
+                                </div>
+
+                                <a href="workorder.html?id=${encodeURIComponent(wo.id)}" class="block text-center w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition">
+                                    <i class="fa-solid fa-folder-open mr-1.5"></i>Open Work Order
+                                </a>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `}
+        `;
+    }
+
+    /* =====================================================================
+       NEW WORK ORDER MODAL & CHECKLIST BUILDER
+       ===================================================================== */
+    function getAvailableInspectionTypes() {
+        const excluded = new Set(['filter', 'general', 'all', 'both']);
+        const found = Array.from(new Set(
+            tasks.map(t => (t.Visit_Type || '').trim()).filter(v => v && !excluded.has(v.toLowerCase()))
+        )).sort();
+        return found.length > 0 ? found : ['Cooling', 'Heating'];
+    }
+
+    function matchesInspectionType(taskVisit, selectedTypes) {
+        if (!Array.isArray(selectedTypes) || selectedTypes.length === 0) return false;
+        const tv = (taskVisit || '').trim().toLowerCase();
+        if (!tv || tv === 'all' || tv === 'both') return true;
+        const parts = tv.split(/[;,/]+/).map(s => s.trim()).filter(Boolean);
+        const selLower = selectedTypes.map(s => String(s || '').trim().toLowerCase());
+        return parts.some(p => selLower.includes(p));
+    }
+
+    function getUnitMatchingTasksCount(eq, selectedTypes) {
+        if (!eq || !selectedTypes.length) return 0;
+        const source = Array.isArray(eq.customTasks)
+            ? eq.customTasks
+            : tasks.filter(t => normalizeType(t.Equipment_Type) === normalizeType(eq.Equipment_Type));
+        return source.filter(t => matchesInspectionType(t.Visit_Type, selectedTypes)).length;
+    }
+
+    function buildUnitChecklistItems(eq, inspectionTypes) {
+        const source = Array.isArray(eq.customTasks)
+            ? eq.customTasks
+            : tasks.filter(t => normalizeType(t.Equipment_Type) === normalizeType(eq.Equipment_Type));
+
+        const matching = source
+            .filter(t => matchesInspectionType(t.Visit_Type, inspectionTypes))
+            .sort((a, b) =>
+                (a.Visit_Type || '').localeCompare(b.Visit_Type || '') ||
+                (parseInt(a.Task_Order, 10) || 999) - (parseInt(b.Task_Order, 10) || 999)
+            );
+
+        const items = [];
+        const combinedBuckets = new Map();
+
+        matching.forEach(t => {
+            const mode = (t.Task_Group_Mode || 'Combined_Checkbox').trim();
+            if (mode === 'Combined_Checkbox') {
+                const key = `${(t.Visit_Type || 'General').toLowerCase()}__${parseInt(t.Task_Order, 10) || 1}`;
+                if (!combinedBuckets.has(key)) {
+                    const bucket = {
+                        id: uid('chk'),
+                        Visit_Type: t.Visit_Type || 'Inspection',
+                        Task_Order: parseInt(t.Task_Order, 10) || 1,
+                        Task_Group_Mode: 'Combined_Checkbox',
+                        Task_Description: `${t.Visit_Type || 'Inspection'} — Group ${parseInt(t.Task_Order, 10) || 1} General Inspection`,
+                        subTasks: [],
+                        Reading_Label: '',
+                        Reading_Unit: '',
+                        Requires_Photo_On_Fail: 'No',
+                        status: '',
+                        notes: '',
+                        reading: '',
+                        readings: {},
+                        controls: [],
+                        photos: []
+                    };
+                    combinedBuckets.set(key, bucket);
+                    items.push(bucket);
+                }
+                const bucket = combinedBuckets.get(key);
+                bucket.subTasks.push(t.Task_Description);
+                if (String(t.Requires_Photo_On_Fail || '').toLowerCase() === 'yes') bucket.Requires_Photo_On_Fail = 'Yes';
+            } else {
+                items.push({
+                    id: uid('chk'),
+                    Visit_Type: t.Visit_Type || 'Inspection',
+                    Task_Order: parseInt(t.Task_Order, 10) || 1,
+                    Task_Group_Mode: mode,
+                    Task_Description: t.Task_Description,
+                    subTasks: [],
+                    Reading_Label: t.Reading_Label || '',
+                    Reading_Unit: t.Reading_Unit || '',
+                    Requires_Photo_On_Fail: t.Requires_Photo_On_Fail || 'No',
+                    status: '',
+                    notes: '',
+                    reading: '',
+                    readings: {},
+                    controls: [],
+                    photos: []
+                });
+            }
+        });
+        return items;
+    }
+
+    function openNewWorkOrderModal() {
+        if (!isAdmin()) return showToast('Only Office Admins can create Work Orders.', 'warning');
+        if (sites.length === 0) return showToast('Please add or import a Site first.', 'warning');
+
+        const initialSiteKey = sites[0].siteKey || sites[0].id;
+        const inspTypes = getAvailableInspectionTypes();
+        const fieldTechs = users.filter(u => u.role === 'Field Technician' && u.status !== 'Inactive');
+
+        const body = `
+            <div class="space-y-4 text-xs">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Work Order # *</label>
+                        <input id="wo-number" type="text" placeholder="e.g., 123987" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Scheduled Date *</label>
+                        <input id="wo-date" type="date" value="${todayStr()}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div class="sm:col-span-2">
+                        <label class="block font-bold text-slate-700 mb-1">Commercial Site *</label>
+                        <input id="wo-site-search" type="text" oninput="filterWoSites(this.value)" placeholder="Search customer, site, code, or address..." class="w-full mb-2 px-3 py-2 rounded-xl border border-slate-300 text-xs">
+                        <select id="wo-site" onchange="renderWoEquipmentPicker(this.value)" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white font-semibold">
+                            ${sites.map(s => `<option value="${esc(s.siteKey || s.id)}">${esc(s.Customer_Name)} — ${esc(s.Site_Name)}</option>`).join('')}
+                        </select>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1.5">Inspection Type(s) *</label>
+                    <div class="flex flex-wrap gap-2">
+                        ${inspTypes.map(vt => `
+                            <label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer font-semibold">
+                                <input type="checkbox" name="wo-insp-type" value="${esc(vt)}" onchange="renderWoEquipmentPicker(document.getElementById('wo-site').value)" class="rounded text-blue-600">
+                                <span>${esc(vt)}</span>
+                            </label>
+                        `).join('')}
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1.5">Assign Field Technician(s) *</label>
+                    ${fieldTechs.length === 0
+                        ? `<p class="text-rose-600 font-semibold">No active Field Technicians found. Add one under Team &amp; Roles.</p>`
+                        : `<div class="flex flex-wrap gap-2">${fieldTechs.map(u => `
+                            <label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer font-semibold">
+                                <input type="checkbox" name="wo-tech-id" value="${esc(u.id)}" class="rounded text-blue-600">
+                                <span>${esc(u.name)}</span>
+                            </label>`).join('')}</div>`
+                    }
+                </div>
+
+                <div>
+                    <div class="flex items-center justify-between mb-1.5">
+                        <label class="font-bold text-slate-700">Included Equipment Units *</label>
+                        <div class="space-x-2">
+                            <button type="button" onclick="document.querySelectorAll('input[name=wo-eq-id]').forEach(c=>c.checked=true)" class="text-blue-600 hover:underline font-bold">Select All</button>
+                            <button type="button" onclick="document.querySelectorAll('input[name=wo-eq-id]').forEach(c=>c.checked=false)" class="text-slate-500 hover:underline font-bold">Clear</button>
+                        </div>
+                    </div>
+                    <div id="wo-equipment-picker" class="max-h-48 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100 bg-slate-50"></div>
+                </div>
+
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Dispatch Notes (Optional)</label>
+                    <textarea id="wo-notes" rows="2" placeholder="Access codes or special instructions..." class="w-full rounded-xl border border-slate-300 p-2.5"></textarea>
+                </div>
+            </div>
+        `;
+
+        const footer = `
+            <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">Cancel</button>
+            <button onclick="saveNewWorkOrder()" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold"><i class="fa-solid fa-check mr-1.5"></i>Create Work Order</button>
+        `;
+        openModal('Create New PM Work Order', body, footer, 'max-w-3xl');
+        renderWoEquipmentPicker(initialSiteKey);
+    }
+
+    function filterWoSites(query) {
+        const sel = document.getElementById('wo-site');
+        const matches = sites.filter(s => matchesSearchQuery([s.Customer_Name, s.Site_Name, s.Customer_Code, s.Site_Code, s.Site_Address], query));
+        if (!matches.length) {
+            sel.innerHTML = `<option value="">No matching sites found</option>`;
+            renderWoEquipmentPicker('');
+            return;
+        }
+        sel.innerHTML = matches.map(s => `<option value="${esc(s.siteKey || s.id)}">${esc(s.Customer_Name)} — ${esc(s.Site_Name)}</option>`).join('');
+        renderWoEquipmentPicker(sel.value);
+    }
+
+    function renderWoEquipmentPicker(siteKey) {
+        const box = document.getElementById('wo-equipment-picker');
+        if (!box) return;
+        const units = equipment.filter(e => e.siteKey === siteKey && e.Equipment_Status !== 'Decommissioned');
+        if (!units.length) {
+            box.innerHTML = `<div class="p-4 text-center text-slate-500">No active equipment at this site.</div>`;
+            return;
+        }
+        const selectedTypes = Array.from(document.querySelectorAll('input[name="wo-insp-type"]:checked')).map(el => el.value);
+        box.innerHTML = units.map(eq => {
+            const count = getUnitMatchingTasksCount(eq, selectedTypes);
+            const autoCheck = selectedTypes.length > 0 && count > 0;
+            return `
+                <label class="flex items-center justify-between gap-2 px-3 py-2 hover:bg-white cursor-pointer">
+                    <span class="flex items-center gap-2.5 min-w-0">
+                        <input type="checkbox" name="wo-eq-id" value="${esc(eq.id)}" ${autoCheck ? 'checked' : ''} class="rounded text-blue-600">
+                        <span class="font-mono font-bold text-slate-900">${esc(eq.Equipment_ID)}</span>
+                        <span class="text-slate-600 truncate">${esc(eq.Equipment_Type)}</span>
+                    </span>
+                    <span class="text-[10px] font-bold ${count > 0 ? 'text-emerald-700' : 'text-amber-700'}">${selectedTypes.length ? (count > 0 ? `${count} tasks` : 'No matching tasks') : 'Select visit type'}</span>
+                </label>
+            `;
+        }).join('');
+    }
+
+    async function saveNewWorkOrder() {
+        const woNumber = document.getElementById('wo-number').value.trim();
+        const siteKey = document.getElementById('wo-site').value;
+        const scheduledDate = document.getElementById('wo-date').value || todayStr();
+        const inspectionTypes = Array.from(document.querySelectorAll('input[name="wo-insp-type"]:checked')).map(el => el.value);
+        const assignedTechIds = Array.from(document.querySelectorAll('input[name="wo-tech-id"]:checked')).map(el => el.value);
+        const eqIds = Array.from(document.querySelectorAll('input[name="wo-eq-id"]:checked')).map(el => el.value);
+
+        if (!woNumber) return showToast('Work Order # is required.', 'error');
+        if (!siteKey) return showToast('Please select a Site.', 'error');
+        if (!inspectionTypes.length) return showToast('Select at least one Inspection Type.', 'error');
+        if (!assignedTechIds.length) return showToast('Assign at least one Field Technician.', 'error');
+        if (!eqIds.length) return showToast('Select at least one Equipment Unit.', 'error');
+
+        const unitInspections = eqIds.map(eqId => {
+            const eq = equipment.find(e => e.id === eqId);
+            return {
+                eqId,
+                equipmentTag: eq?.Equipment_ID || 'Unit',
+                equipmentType: eq?.Equipment_Type || '',
+                completed: false,
+                completedAt: null,
+                completedBy: null,
+                unitNotes: '',
+                checklist: eq ? buildUnitChecklistItems(eq, inspectionTypes) : []
+            };
+        });
+
+        try {
+            const docRef = await db.collection('workOrders').add({
+                woNumber,
+                siteKey,
+                scheduledDate,
+                completedDate: null,
+                inspectionTypes,
+                assignedTechIds,
+                dispatchNotes: document.getElementById('wo-notes').value.trim(),
+                status: 'Open',
+                createdAt: new Date().toISOString(),
+                unitInspections
+            });
+            closeModal();
+            showToast(`Work Order ${woNumber} created.`, 'success');
+            window.location.href = `workorder.html?id=${encodeURIComponent(docRef.id)}`;
+        } catch (err) {
+            showToast(err.message || 'Failed to save Work Order.', 'error');
+        }
+    }
+
+    function confirmDeleteWorkOrder(woId) {
+        const wo = workOrders.find(w => w.id === woId);
+        if (!wo) return;
+        openModal(
+            'Delete Work Order?',
+            `<p class="text-xs text-slate-700">Permanently delete Work Order <strong class="font-mono">${esc(wo.woNumber)}</strong>?</p>`,
+            `<button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+             <button onclick="deleteWorkOrder('${esc(woId)}')" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">Delete</button>`,
+            'max-w-md'
+        );
+    }
+
+    async function deleteWorkOrder(woId) {
+        try {
+            await db.collection('workOrders').doc(woId).delete();
+            closeModal();
+            showToast('Work Order deleted.', 'info');
+        } catch (err) {
+            showToast(err.message || 'Failed to delete Work Order.', 'error');
+        }
+    }
+</script>
+</body>
+</html>

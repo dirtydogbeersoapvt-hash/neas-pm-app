@@ -1187,7 +1187,12 @@ function getTaskCardType(item) {
         }
 
         showToast(`${localUnit.equipmentTag} inspection completed!`, 'success');
-        window.location.href = `workorder.html?id=${encodeURIComponent(currentWo.id)}`;
+        const failedItems = getVisibleFailedTasks();
+            if (failedItems.length > 0) {
+                openPostInspectionNextStepsModal(failedItems);
+            } else {
+                window.location.href = `workorder.html?id=${encodeURIComponent(currentWo.id)}`;
+            }
     }
 
     /* =====================================================================
@@ -1322,6 +1327,696 @@ function getTaskCardType(item) {
             showToast('Equipment change submitted to Office Change Queue.', 'success');
         } catch (err) {
             showToast(err.message || 'Failed to submit equipment change.', 'error');
+        }
+    }
+/* =====================================================================
+       POST-INSPECTION NEXT STEPS: PARTS REQUEST & NEW WORK ORDER REQUEST
+       ===================================================================== */
+    let _postInspectionFails = [];
+    let _partsFormRows = [];
+    let _selectedWoRequestType = '';
+
+    function getVisibleFailedTasks() {
+        const oilSelected = typeof isOilFuelSelected === 'function' ? isOilFuelSelected() : true;
+        return (localUnit?.checklist || []).filter(item => {
+            if (item.isOil && !oilSelected) return false;
+            return item.status === 'Fail';
+        });
+    }
+
+    function getPostInspectionContext() {
+        const s = currentSite || {};
+        const eq = currentEquipment || {};
+        const user = window.currentUserProfile || {};
+
+        const siteName = [s.Customer_Name, s.Site_Name].filter(Boolean).join(' — ') || currentWo?.siteKey || '';
+        const contactName = s.Site_Contact || s.Contact_Name || s.Primary_Contact || s.Contact || '';
+        const contactEmail = s.Contact_Email || s.Site_Email || s.Email || '';
+        const contactPhone = s.Contact_Phone || s.Site_Phone || s.Phone || s.Phone_Number || '';
+
+        const make = eq.Make || eq.Manufacturer || '';
+        const model = eq.Model || eq.Model_Number || '';
+        const serial = eq.Serial_Number || eq.Serial || eq.Serial_No || '';
+
+        return {
+            date: todayStr(),
+            techName: user.name || 'Technician',
+            techId: user.id || '',
+            woId: currentWo?.id || '',
+            woNumber: currentWo?.woNumber || '',
+            siteKey: currentWo?.siteKey || '',
+            siteName,
+            contactName,
+            contactEmail,
+            contactPhone,
+            equipmentId: eq.id || localUnit?.equipmentId || '',
+            equipmentTag: localUnit?.equipmentTag || eq.Equipment_Tag || '',
+            equipmentType: localUnit?.equipmentType || eq.Equipment_Type || '',
+            make,
+            model,
+            serial
+        };
+    }
+
+    async function syncNameplateChangesToQueue(ctx, newMake, newModel, newSerial, sourceLabel) {
+        const oldMake = String(ctx.make || '').trim();
+        const oldModel = String(ctx.model || '').trim();
+        const oldSerial = String(ctx.serial || '').trim();
+
+        const makeChanged = newMake !== oldMake;
+        const modelChanged = newModel !== oldModel;
+        const serialChanged = newSerial !== oldSerial;
+
+        if (!makeChanged && !modelChanged && !serialChanged) return false;
+
+        const now = new Date().toISOString();
+        const oldValues = {};
+        const newValues = {};
+        const changes = {};
+
+        if (makeChanged) {
+            oldValues.Make = oldMake;
+            newValues.Make = newMake;
+            changes.Make = { old: oldMake, new: newMake };
+        }
+        if (modelChanged) {
+            oldValues.Model = oldModel;
+            newValues.Model = newModel;
+            changes.Model = { old: oldModel, new: newModel };
+        }
+        if (serialChanged) {
+            oldValues.Serial_Number = oldSerial;
+            newValues.Serial_Number = newSerial;
+            changes.Serial_Number = { old: oldSerial, new: newSerial };
+        }
+
+        await db.collection('changeQueue').add({
+            status: 'Pending',
+            source: sourceLabel,
+            woId: ctx.woId,
+            woNumber: ctx.woNumber,
+            siteKey: ctx.siteKey,
+            siteName: ctx.siteName,
+            equipmentId: ctx.equipmentId,
+            equipmentTag: ctx.equipmentTag,
+            equipmentType: ctx.equipmentType,
+            oldValues,
+            newValues,
+            changes,
+            requestedBy: ctx.techName,
+            requestedById: ctx.techId,
+            requestedAt: now,
+            createdAt: now
+        });
+
+        // Keep local copy updated so a second form in the same session reflects the new values
+        if (currentEquipment) {
+            currentEquipment.Make = newMake;
+            currentEquipment.Model = newModel;
+            currentEquipment.Serial_Number = newSerial;
+        }
+        return true;
+    }
+
+    function returnToWorkOrderFromNextSteps() {
+        closeModal();
+        window.location.href = `workorder.html?id=${encodeURIComponent(currentWo.id)}`;
+    }
+
+    function openPostInspectionNextStepsModal(failedItems) {
+        if (Array.isArray(failedItems)) _postInspectionFails = failedItems;
+        const ctx = getPostInspectionContext();
+
+        const failSummaryHtml = _postInspectionFails.map(f => `
+            <li class="flex items-start gap-2">
+                <i class="fa-solid fa-triangle-exclamation text-rose-500 mt-0.5 shrink-0"></i>
+                <div>
+                    <span class="font-bold text-slate-900">${esc(f.Task_Description || 'Failed Task')}</span>
+                    ${f.notes ? `<div class="text-slate-600 mt-0.5">${esc(f.notes)}</div>` : ''}
+                </div>
+            </li>
+        `).join('');
+
+        const body = `
+            <div class="space-y-4 text-xs">
+                <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center gap-2 font-semibold">
+                    <i class="fa-solid fa-circle-check text-emerald-600"></i>
+                    <span>Unit <strong class="font-mono">${esc(ctx.equipmentTag)}</strong> saved &amp; ${_postInspectionFails.length} failed item${_postInspectionFails.length === 1 ? '' : 's'} logged to the Fail Queue.</span>
+                </div>
+
+                <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-1.5 max-h-36 overflow-y-auto">
+                    <div class="text-[11px] font-extrabold uppercase tracking-wider text-rose-800">Failed Task(s)</div>
+                    <ul class="space-y-1.5">${failSummaryHtml}</ul>
+                </div>
+
+                <div class="space-y-2.5 pt-1">
+                    <div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">Choose Next Step</div>
+
+                    <button type="button" onclick="openPartsRequestModal()" class="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold shadow-sm transition text-left">
+                        <span class="flex items-center gap-2.5">
+                            <i class="fa-solid fa-gears text-base"></i>
+                            <span>Submit Parts Request to Office</span>
+                        </span>
+                        <i class="fa-solid fa-chevron-right text-xs opacity-80"></i>
+                    </button>
+
+                    <button type="button" onclick="openWoRequestTypeModal()" class="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold shadow-sm transition text-left">
+                        <span class="flex items-center gap-2.5">
+                            <i class="fa-solid fa-file-circle-plus text-base"></i>
+                            <span>Request New Work Order - Repair Approved</span>
+                        </span>
+                        <i class="fa-solid fa-chevron-right text-xs opacity-80"></i>
+                    </button>
+
+                    <button type="button" onclick="returnToWorkOrderFromNextSteps()" class="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold transition">
+                        <i class="fa-solid fa-arrow-left"></i>
+                        <span>Return to Work Order</span>
+                    </button>
+                </div>
+            </div>
+        `;
+
+        openModal(`Next Steps — ${ctx.equipmentTag}`, body, '', 'max-w-lg');
+    }
+
+    /* ---------------------- PARTS REQUEST MODAL ---------------------- */
+    function openPartsRequestModal() {
+        const ctx = getPostInspectionContext();
+        _partsFormRows = [{ description: '', qty: '1', partNumber: '' }];
+
+        const body = `
+            <div class="space-y-4 text-xs">
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div><span class="text-[10px] font-bold uppercase text-slate-500 block">Date</span><span class="font-bold text-slate-900">${esc(formatDate(ctx.date))}</span></div>
+                    <div><span class="text-[10px] font-bold uppercase text-slate-500 block">Technician</span><span class="font-bold text-slate-900">${esc(ctx.techName)}</span></div>
+                    <div class="sm:col-span-2"><span class="text-[10px] font-bold uppercase text-slate-500 block">Site Name</span><span class="font-bold text-slate-900">${esc(ctx.siteName)}</span></div>
+                    <div><span class="text-[10px] font-bold uppercase text-slate-500 block">Equipment Tag</span><span class="font-mono font-bold text-slate-900">${esc(ctx.equipmentTag)}</span></div>
+                    <div><span class="text-[10px] font-bold uppercase text-slate-500 block">Equipment Type</span><span class="font-bold text-slate-900">${esc(ctx.equipmentType || '—')}</span></div>
+                </div>
+
+                <div class="space-y-2">
+                    <div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Site Contact Info *</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Contact Name *</label>
+                            <input id="pr-contact-name" type="text" value="${esc(ctx.contactName)}" placeholder="Contact name" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Contact Email *</label>
+                            <input id="pr-contact-email" type="email" value="${esc(ctx.contactEmail)}" placeholder="email@company.com" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Contact Phone *</label>
+                            <input id="pr-contact-phone" type="tel" value="${esc(ctx.contactPhone)}" placeholder="(802) 555-0100" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-1">
+                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Unit Nameplate *</span>
+                        <span class="text-[10px] font-semibold text-blue-700">Edits automatically submit to Change Queue</span>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Make *</label>
+                            <input id="pr-make" type="text" value="${esc(ctx.make)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Model *</label>
+                            <input id="pr-model" type="text" value="${esc(ctx.model)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Serial # *</label>
+                            <input id="pr-serial" type="text" value="${esc(ctx.serial)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="space-y-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">Approval Type (Select One) *</div>
+                    <div class="flex flex-wrap gap-4 pt-1">
+                        <label class="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                            <input id="pr-billing-tm" type="checkbox" onchange="onSelectPartsBilling('tm')" class="w-4 h-4 rounded border-slate-300 text-indigo-600">
+                            <span>T&amp;M Approved</span>
+                        </label>
+                        <label class="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                            <input id="pr-billing-quote" type="checkbox" onchange="onSelectPartsBilling('quote')" class="w-4 h-4 rounded border-slate-300 text-indigo-600">
+                            <span>Quote Required</span>
+                        </label>
+                    </div>
+                    <div id="pr-labor-wrap" class="hidden pt-2">
+                        <label class="block font-bold text-slate-700 mb-1">Labor Estimate *</label>
+                        <input id="pr-labor-estimate" type="text" placeholder="e.g., 2 techs x 3 hours (6 hrs total)" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                    </div>
+                </div>
+
+                <div class="space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Parts Needed *</span>
+                        <button type="button" onclick="addPartsRequestRow()" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] border border-indigo-200">
+                            <i class="fa-solid fa-plus mr-1"></i>Add Part Line
+                        </button>
+                    </div>
+                    <div id="pr-parts-rows" class="space-y-2"></div>
+                </div>
+
+                <div class="space-y-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Additional Flags (Optional)</div>
+                    <div class="flex flex-wrap gap-4 pt-1">
+                        <label class="inline-flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                            <input id="pr-rush" type="checkbox" class="w-4 h-4 rounded border-slate-300 text-amber-600">
+                            <span>Rush Shipping Approved</span>
+                        </label>
+                        <label class="inline-flex items-center gap-2 font-semibold text-rose-800 cursor-pointer">
+                            <input id="pr-red-warn" type="checkbox" class="w-4 h-4 rounded border-slate-300 text-rose-600">
+                            <span>Red Tag Warning Issued</span>
+                        </label>
+                        <label class="inline-flex items-center gap-2 font-semibold text-rose-900 cursor-pointer">
+                            <input id="pr-red-shut" type="checkbox" class="w-4 h-4 rounded border-slate-300 text-rose-700">
+                            <span>Red Tag Shutdown Issued</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Additional Comments (Optional)</label>
+                    <textarea id="pr-comments" rows="3" placeholder="Any extra details, vendor info, or site notes..." class="w-full rounded-xl border border-slate-300 p-2.5"></textarea>
+                </div>
+
+                <div id="pr-form-err" class="hidden p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold"></div>
+            </div>
+        `;
+
+        const footer = `
+            <button type="button" onclick="openPostInspectionNextStepsModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Back</button>
+            <button type="button" id="pr-submit-btn" onclick="submitPartsRequestForm()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-sm">
+                <i class="fa-solid fa-paper-plane mr-1.5"></i>Submit Parts Request
+            </button>
+        `;
+
+        openModal(`Parts Request — ${ctx.equipmentTag}`, body, footer, 'max-w-2xl');
+        renderPartsRequestRows();
+    }
+
+    function onSelectPartsBilling(choice) {
+        const tm = document.getElementById('pr-billing-tm');
+        const quote = document.getElementById('pr-billing-quote');
+        const laborWrap = document.getElementById('pr-labor-wrap');
+        if (!tm || !quote || !laborWrap) return;
+
+        if (choice === 'tm' && tm.checked) {
+            quote.checked = false;
+        } else if (choice === 'quote' && quote.checked) {
+            tm.checked = false;
+        }
+        laborWrap.classList.toggle('hidden', !quote.checked);
+    }
+
+    function renderPartsRequestRows() {
+        const container = document.getElementById('pr-parts-rows');
+        if (!container) return;
+        container.innerHTML = _partsFormRows.map((row, i) => `
+            <div class="grid grid-cols-12 gap-2 items-end p-2.5 rounded-xl bg-white border border-slate-200">
+                <div class="col-span-12 sm:col-span-6">
+                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Part Description *</label>
+                    <input type="text" value="${esc(row.description)}" oninput="_partsFormRows[${i}].description = this.value" placeholder="e.g., Condenser fan motor" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5">
+                </div>
+                <div class="col-span-4 sm:col-span-2">
+                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Qty *</label>
+                    <input type="text" inputmode="numeric" value="${esc(row.qty)}" oninput="_partsFormRows[${i}].qty = this.value" placeholder="1" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono">
+                </div>
+                <div class="${_partsFormRows.length > 1 ? 'col-span-6 sm:col-span-3' : 'col-span-8 sm:col-span-4'}">
+                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Part # (If Known)</label>
+                    <input type="text" value="${esc(row.partNumber)}" oninput="_partsFormRows[${i}].partNumber = this.value" placeholder="Optional" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono">
+                </div>
+                ${_partsFormRows.length > 1 ? `
+                    <div class="col-span-2 sm:col-span-1 flex justify-end">
+                        <button type="button" onclick="removePartsRequestRow(${i})" title="Remove Line" class="w-8 h-8 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 flex items-center justify-center">
+                            <i class="fa-solid fa-trash-can text-[11px]"></i>
+                        </button>
+                    </div>
+                ` : ''}
+            </div>
+        `).join('');
+    }
+
+    function addPartsRequestRow() {
+        _partsFormRows.push({ description: '', qty: '1', partNumber: '' });
+        renderPartsRequestRows();
+    }
+
+    function removePartsRequestRow(idx) {
+        if (_partsFormRows.length <= 1) return;
+        _partsFormRows.splice(idx, 1);
+        renderPartsRequestRows();
+    }
+
+    async function submitPartsRequestForm() {
+        const errEl = document.getElementById('pr-form-err');
+        const showErr = (msg) => {
+            if (errEl) {
+                errEl.textContent = msg;
+                errEl.classList.remove('hidden');
+            }
+        };
+        if (errEl) errEl.classList.add('hidden');
+
+        const ctx = getPostInspectionContext();
+        const contactName = String(document.getElementById('pr-contact-name')?.value || '').trim();
+        const contactEmail = String(document.getElementById('pr-contact-email')?.value || '').trim();
+        const contactPhone = String(document.getElementById('pr-contact-phone')?.value || '').trim();
+        const make = String(document.getElementById('pr-make')?.value || '').trim();
+        const model = String(document.getElementById('pr-model')?.value || '').trim();
+        const serial = String(document.getElementById('pr-serial')?.value || '').trim();
+
+        const tmChecked = Boolean(document.getElementById('pr-billing-tm')?.checked);
+        const quoteChecked = Boolean(document.getElementById('pr-billing-quote')?.checked);
+        const laborEstimate = String(document.getElementById('pr-labor-estimate')?.value || '').trim();
+
+        if (!contactName || !contactEmail || !contactPhone) {
+            return showErr('Site Contact Name, Email, and Phone Number are required.');
+        }
+        if (!make || !model || !serial) {
+            return showErr('Equipment Make, Model, and Serial # are required.');
+        }
+        if (!tmChecked && !quoteChecked) {
+            return showErr('Please select either "T&M Approved" or "Quote Required".');
+        }
+        if (quoteChecked && !laborEstimate) {
+            return showErr('Labor Estimate is required when "Quote Required" is selected.');
+        }
+
+        const cleanedParts = _partsFormRows.map(r => ({
+            description: String(r.description || '').trim(),
+            qty: String(r.qty || '').trim(),
+            partNumber: String(r.partNumber || '').trim()
+        }));
+
+        if (cleanedParts.length === 0 || cleanedParts.some(p => !p.description || !p.qty)) {
+            return showErr('Every part line must include a Part Description and Quantity.');
+        }
+
+        const btn = document.getElementById('pr-submit-btn');
+        if (btn) btn.disabled = true;
+
+        try {
+            const nameplateChanged = await syncNameplateChangesToQueue(ctx, make, model, serial, 'Parts Request');
+            const now = new Date().toISOString();
+
+            await db.collection('partsRequests').add({
+                status: 'Pending',
+                dateSubmitted: ctx.date,
+                createdAt: now,
+                updatedAt: now,
+                techName: ctx.techName,
+                techId: ctx.techId,
+                woId: ctx.woId,
+                woNumber: ctx.woNumber,
+                siteKey: ctx.siteKey,
+                siteName: ctx.siteName,
+                contactName,
+                contactEmail,
+                contactPhone,
+                equipmentId: ctx.equipmentId,
+                equipmentTag: ctx.equipmentTag,
+                equipmentType: ctx.equipmentType,
+                make,
+                model,
+                serial,
+                approvalType: tmChecked ? 'T&M Approved' : 'Quote Required',
+                laborEstimate: quoteChecked ? laborEstimate : '',
+                parts: cleanedParts,
+                rushShippingApproved: Boolean(document.getElementById('pr-rush')?.checked),
+                redTagWarningIssued: Boolean(document.getElementById('pr-red-warn')?.checked),
+                redTagShutdownIssued: Boolean(document.getElementById('pr-red-shut')?.checked),
+                comments: String(document.getElementById('pr-comments')?.value || '').trim(),
+                failedTasks: _postInspectionFails.map(f => ({
+                    taskDescription: f.Task_Description || '',
+                    notes: f.notes || ''
+                })),
+                nameplateChangeSubmitted: nameplateChanged,
+                officeNotes: []
+            });
+
+            showToast(
+                nameplateChanged
+                    ? 'Parts Request submitted to Office & nameplate update sent to Change Queue.'
+                    : 'Parts Request submitted to Office.',
+                'success',
+                4000
+            );
+            openPostInspectionNextStepsModal();
+        } catch (err) {
+            showErr(err.message || 'Failed to submit Parts Request.');
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    /* ---------------------- NEW WORK ORDER REQUEST FLOW ---------------------- */
+    function openWoRequestTypeModal() {
+        const ctx = getPostInspectionContext();
+        const body = `
+            <div class="space-y-3 text-xs">
+                <p class="text-slate-600">Select how this approved repair on <strong class="font-mono text-slate-900">${esc(ctx.equipmentTag)}</strong> will be handled:</p>
+                <div class="space-y-2.5 pt-1">
+                    <button type="button" onclick="openWoRequestFormModal('I will complete the repair while on site')" class="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-sm transition text-left">
+                        <span class="flex items-center gap-2.5">
+                            <i class="fa-solid fa-wrench text-base"></i>
+                            <span>I will complete the repair while on site</span>
+                        </span>
+                        <i class="fa-solid fa-chevron-right text-xs opacity-80"></i>
+                    </button>
+
+                    <button type="button" onclick="openWoRequestFormModal('Further diagnosis required')" class="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold shadow-sm transition text-left">
+                        <span class="flex items-center gap-2.5">
+                            <i class="fa-solid fa-stethoscope text-base"></i>
+                            <span>Further diagnosis required</span>
+                        </span>
+                        <i class="fa-solid fa-chevron-right text-xs opacity-80"></i>
+                    </button>
+                </div>
+            </div>
+        `;
+        const footer = `
+            <button type="button" onclick="openPostInspectionNextStepsModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Back</button>
+        `;
+        openModal(`Request New Work Order — ${ctx.equipmentTag}`, body, footer, 'max-w-md');
+    }
+
+    function openWoRequestFormModal(requestType) {
+        _selectedWoRequestType = requestType;
+        const ctx = getPostInspectionContext();
+
+        const failSummary = _postInspectionFails
+            .map(f => `${f.Task_Description || 'Failed Task'}${f.notes ? ': ' + f.notes : ''}`)
+            .join('\n');
+
+        const body = `
+            <div class="space-y-4 text-xs">
+                <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 font-bold flex items-center gap-2">
+                    <i class="fa-solid fa-bolt text-amber-600"></i>
+                    <span>Request Type: ${esc(requestType)}</span>
+                </div>
+
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div><span class="text-[10px] font-bold uppercase text-slate-500 block">Date</span><span class="font-bold text-slate-900">${esc(formatDate(ctx.date))}</span></div>
+                    <div><span class="text-[10px] font-bold uppercase text-slate-500 block">Technician</span><span class="font-bold text-slate-900">${esc(ctx.techName)}</span></div>
+                    <div><span class="text-[10px] font-bold uppercase text-slate-500 block">Original PM WO #</span><span class="font-mono font-bold text-slate-900">${esc(ctx.woNumber)}</span></div>
+                    <div><span class="text-[10px] font-bold uppercase text-slate-500 block">Equipment Tag / Type</span><span class="font-bold text-slate-900"><span class="font-mono">${esc(ctx.equipmentTag)}</span> (${esc(ctx.equipmentType || '—')})</span></div>
+                    <div class="sm:col-span-2"><span class="text-[10px] font-bold uppercase text-slate-500 block">Site Name</span><span class="font-bold text-slate-900">${esc(ctx.siteName)}</span></div>
+                </div>
+
+                <div class="space-y-2">
+                    <div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Site Contact Info *</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Contact Name *</label>
+                            <input id="wor-contact-name" type="text" value="${esc(ctx.contactName)}" placeholder="Contact name" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Contact Email *</label>
+                            <input id="wor-contact-email" type="email" value="${esc(ctx.contactEmail)}" placeholder="email@company.com" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Contact Phone *</label>
+                            <input id="wor-contact-phone" type="tel" value="${esc(ctx.contactPhone)}" placeholder="(802) 555-0100" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-1">
+                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Unit Nameplate *</span>
+                        <span class="text-[10px] font-semibold text-blue-700">Edits automatically submit to Change Queue</span>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Make *</label>
+                            <input id="wor-make" type="text" value="${esc(ctx.make)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Model *</label>
+                            <input id="wor-model" type="text" value="${esc(ctx.model)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Serial # *</label>
+                            <input id="wor-serial" type="text" value="${esc(ctx.serial)}" placeholder="Required" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Approved By *</label>
+                        <input id="wor-approved-by" type="text" placeholder="Customer name / title" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Customer PO # (Optional)</label>
+                        <input id="wor-po" type="text" placeholder="Optional" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Scope / Repair Notes *</label>
+                    <textarea id="wor-scope" rows="3" placeholder="Describe the approved repair or diagnostic scope..." class="w-full rounded-xl border border-slate-300 p-2.5"></textarea>
+                </div>
+
+                <div class="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-900">
+                    <div class="font-extrabold uppercase tracking-wider text-rose-800 mb-1">Failed Task Context (Auto-Attached)</div>
+                    <div class="whitespace-pre-line">${esc(failSummary)}</div>
+                </div>
+
+                <div id="wor-form-err" class="hidden p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold"></div>
+            </div>
+        `;
+
+        const footer = `
+            <button type="button" onclick="openWoRequestTypeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Back</button>
+            <button type="button" id="wor-submit-btn" onclick="submitWoRequestForm()" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow-sm">
+                <i class="fa-solid fa-paper-plane mr-1.5"></i>Submit Work Order Request
+            </button>
+        `;
+
+        openModal(`New Work Order Request — ${ctx.equipmentTag}`, body, footer, 'max-w-2xl');
+    }
+
+    async function submitWoRequestForm() {
+        const errEl = document.getElementById('wor-form-err');
+        const showErr = (msg) => {
+            if (errEl) {
+                errEl.textContent = msg;
+                errEl.classList.remove('hidden');
+            }
+        };
+        if (errEl) errEl.classList.add('hidden');
+
+        const ctx = getPostInspectionContext();
+        const contactName = String(document.getElementById('wor-contact-name')?.value || '').trim();
+        const contactEmail = String(document.getElementById('wor-contact-email')?.value || '').trim();
+        const contactPhone = String(document.getElementById('wor-contact-phone')?.value || '').trim();
+        const make = String(document.getElementById('wor-make')?.value || '').trim();
+        const model = String(document.getElementById('wor-model')?.value || '').trim();
+        const serial = String(document.getElementById('wor-serial')?.value || '').trim();
+        const approvedBy = String(document.getElementById('wor-approved-by')?.value || '').trim();
+        const customerPo = String(document.getElementById('wor-po')?.value || '').trim();
+        const scopeNotes = String(document.getElementById('wor-scope')?.value || '').trim();
+
+        if (!contactName || !contactEmail || !contactPhone) {
+            return showErr('Site Contact Name, Email, and Phone Number are required.');
+        }
+        if (!make || !model || !serial) {
+            return showErr('Equipment Make, Model, and Serial # are required.');
+        }
+        if (!approvedBy) {
+            return showErr('"Approved By" is required.');
+        }
+        if (!scopeNotes) {
+            return showErr('"Scope / Repair Notes" is required.');
+        }
+
+        const btn = document.getElementById('wor-submit-btn');
+        if (btn) btn.disabled = true;
+
+        try {
+            const nameplateChanged = await syncNameplateChangesToQueue(ctx, make, model, serial, 'New Work Order Request');
+            const now = new Date().toISOString();
+
+            const failLines = _postInspectionFails
+                .map(f => `- ${f.Task_Description || 'Failed Task'}${f.notes ? ': ' + f.notes : ''}`)
+                .join('\n');
+
+            const emailSubject = `New Work Order Request (${_selectedWoRequestType}) — ${ctx.siteName} — ${ctx.equipmentTag}`;
+            const emailBody = [
+                `NEW WORK ORDER REQUEST — REPAIR APPROVED`,
+                `Request Type: ${_selectedWoRequestType}`,
+                `Date: ${ctx.date}`,
+                `Technician: ${ctx.techName}`,
+                `Original PM WO #: ${ctx.woNumber}`,
+                ``,
+                `SITE & CONTACT`,
+                `Site: ${ctx.siteName}`,
+                `Contact: ${contactName} | ${contactEmail} | ${contactPhone}`,
+                ``,
+                `EQUIPMENT`,
+                `Tag: ${ctx.equipmentTag} (${ctx.equipmentType})`,
+                `Make / Model / Serial: ${make} / ${model} / ${serial}`,
+                ``,
+                `APPROVAL & SCOPE`,
+                `Approved By: ${approvedBy}`,
+                `Customer PO #: ${customerPo || 'None provided'}`,
+                `Scope / Repair Notes: ${scopeNotes}`,
+                ``,
+                `FAILED PM TASK(S)`,
+                failLines
+            ].join('\n');
+
+            await db.collection('woRequests').add({
+                status: 'Pending',
+                emailStatus: 'Pending',
+                requestType: _selectedWoRequestType,
+                dateSubmitted: ctx.date,
+                createdAt: now,
+                updatedAt: now,
+                techName: ctx.techName,
+                techId: ctx.techId,
+                woId: ctx.woId,
+                woNumber: ctx.woNumber,
+                siteKey: ctx.siteKey,
+                siteName: ctx.siteName,
+                contactName,
+                contactEmail,
+                contactPhone,
+                equipmentId: ctx.equipmentId,
+                equipmentTag: ctx.equipmentTag,
+                equipmentType: ctx.equipmentType,
+                make,
+                model,
+                serial,
+                approvedBy,
+                customerPo,
+                scopeNotes,
+                failedTasks: _postInspectionFails.map(f => ({
+                    taskDescription: f.Task_Description || '',
+                    notes: f.notes || ''
+                })),
+                nameplateChangeSubmitted: nameplateChanged,
+                emailSubject,
+                emailBody,
+                officeNotes: []
+            });
+
+            showToast(
+                nameplateChanged
+                    ? 'New Work Order request submitted & nameplate update sent to Change Queue.'
+                    : 'New Work Order request submitted.',
+                'success',
+                4000
+            );
+            openPostInspectionNextStepsModal();
+        } catch (err) {
+            showErr(err.message || 'Failed to submit Work Order request.');
+            if (btn) btn.disabled = false;
         }
     }
 </script>

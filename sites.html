@@ -11,7 +11,6 @@
         body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background-color: #f1f5f9; color: #0f172a; }
     </style>
 
-    <!-- Firebase Compat SDKs -->
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
     <script src="shared.js"></script>
@@ -95,7 +94,7 @@
         if (!main) return;
 
         const filteredSites = sites.filter(s => {
-            const st = (s.Contract_Status || 'Active');
+            const st = s.Contract_Status || 'Active';
             if (siteStatusFilter !== 'All' && st !== siteStatusFilter) return false;
             return matchesSearchQuery([
                 s.Customer_Name, s.Site_Name, s.Customer_Code, s.Site_Code,
@@ -119,7 +118,6 @@
 
         main.innerHTML = `
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                <!-- Left Column: Sites List -->
                 <div class="lg:col-span-4 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
                     <div class="p-4 border-b border-slate-200 space-y-3">
                         <div class="flex items-center justify-between gap-2">
@@ -165,7 +163,6 @@
                     </div>
                 </div>
 
-                <!-- Right Column: Selected Site Details & Equipment -->
                 <div class="lg:col-span-8 space-y-5">
                     ${!selectedSite ? `
                         <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-12 text-center text-xs text-slate-500">
@@ -174,7 +171,6 @@
                             <p class="mt-1">Choose a commercial site from the left to view contact details and manage its HVAC equipment.</p>
                         </div>
                     ` : `
-                        <!-- Site Detail Card -->
                         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
                             <div class="flex flex-wrap items-start justify-between gap-3">
                                 <div>
@@ -214,7 +210,6 @@
                             </div>
                         </div>
 
-                        <!-- Equipment Roster Card -->
                         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
                             <div class="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                                 <div>
@@ -249,7 +244,7 @@
                                             <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50">
                                                 <div class="flex items-start gap-3 min-w-0">
                                                     ${eq.dataPlatePhoto ? `
-                                                        <button onclick="viewPhotoModal('${esc(eq.Equipment_ID)}', '${esc(eq.id)}')" title="View Data Plate Photo" class="w-12 h-12 rounded-xl overflow-hidden border border-slate-200 shrink-0 bg-slate-100">
+                                                        <button onclick="viewPhotoModal('${esc(eq.id)}')" title="View Data Plate Photo" class="w-12 h-12 rounded-xl overflow-hidden border border-slate-200 shrink-0 bg-slate-100">
                                                             <img src="${eq.dataPlatePhoto}" alt="Data Plate" class="w-full h-full object-cover">
                                                         </button>
                                                     ` : `
@@ -554,7 +549,7 @@
             pendingDataPlatePhoto = await compressImageToDataUrl(file);
             document.getElementById('eq-photo-preview').src = pendingDataPlatePhoto;
             document.getElementById('eq-photo-preview-wrap').classList.remove('hidden');
-        } catch (err) {
+        } catch {
             showToast('Could not process image file.', 'error');
         }
     }
@@ -564,11 +559,11 @@
         document.getElementById('eq-photo-preview-wrap').classList.add('hidden');
     }
 
-    function viewPhotoModal(tag, eqId) {
+    function viewPhotoModal(eqId) {
         const eq = equipment.find(x => x.id === eqId);
         if (!eq?.dataPlatePhoto) return;
         openModal(
-            `${tag} — Unit Data Plate`,
+            `${eq.Equipment_ID} — Unit Data Plate`,
             `<img src="${eq.dataPlatePhoto}" alt="Data Plate" class="w-full rounded-xl border border-slate-200">`,
             `<button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>`,
             'max-w-xl'

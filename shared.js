@@ -1,5 +1,5 @@
 /* =====================================================================
-   1. FIREBASE CONFIGURATION (PASTE YOUR KEYS HERE)
+1. FIREBASE CONFIGURATION (PASTE YOUR KEYS HERE)
    ===================================================================== */
 const firebaseConfig = {
     apiKey: "AIzaSyDDZFIH-4EkZ3vXvRvKkQPEOwzk1_MuxZ0",
@@ -16,88 +16,36 @@ if (!firebase.apps.length) {
 const db = firebase.firestore();
 db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
 
-/* =========================================================================
-   COMPANY BRANDING & GLOBAL STATE
-   ========================================================================= */
+/* =====================================================================
+2. COMPANY BRANDING & CORE UTILITIES
+   ===================================================================== */
 const COMPANY_INFO = {
     name: 'New England Air Systems',
-    address: '43 Krupp Drive, Williston, VT 05495',
-    phone: '(802) 864-3800'
+    division: 'Service Department',
+    address: 'Williston, VT',
+    phone: '(802) 864-3800',
+    website: 'www.neas.com'
 };
 
-const STORAGE_USER_KEY = 'neas_pm_user_id';
+const SESSION_STORAGE_KEY = 'neas_pm_user_profile_v1';
 window.currentUserProfile = null;
 
-function getCompanyLogoSvg(cls = 'w-10 h-10') {
+function getCompanyLogoSvg(sizeClass = 'w-10 h-10') {
     return `
-        <svg class="${cls}" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="NEAS Logo">
-            <rect width="64" height="64" rx="14" fill="#B91C1C"/>
-            <path d="M16 44V20H22.5L34 36.2V20H40V44H33.8L22 27.4V44H16Z" fill="#FFFFFF"/>
-            <path d="M44 20H50V44H44V20Z" fill="#FCA5A5"/>
-            <circle cx="47" cy="14" r="3" fill="#FFFFFF"/>
+        <svg viewBox="0 0 64 64" class="${sizeClass} shrink-0" xmlns="http://www.w3.org/2000/svg" aria-label="NEAS Logo">
+            <rect width="64" height="64" rx="14" fill="#b91c1c"/>
+            <path d="M16 44V20h6l12 16V20h6v24h-6L22 28v16h-6z" fill="#ffffff"/>
+            <circle cx="48" cy="20" r="4" fill="#fca5a5"/>
         </svg>
     `;
 }
 
-/* =========================================================================
-   GLOBAL TYPOGRAPHY, TOUCH OPTIMIZATION & STICKY RETURN-TO-TOP STYLES
-   ========================================================================= */
-function injectGlobalUiStyles() {
-    if (document.getElementById('neas-global-ui-styles')) return;
-    const style = document.createElement('style');
-    style.id = 'neas-global-ui-styles';
-    style.textContent = `
-        /* ~10% larger base typography on desktop */
-        html {
-            font-size: 17.6px;
-            scroll-behavior: smooth;
-        }
-
-        /* Optimized readability & touch targets on tablets and smartphones */
-        @media (max-width: 1024px) {
-            html {
-                font-size: 18px;
-            }
-            #main-content button,
-            #main-content a[class*="px-"],
-            #main-content select,
-            #main-content input[type="text"],
-            #main-content input[type="date"],
-            #main-content input[type="email"],
-            #main-content input[type="number"],
-            #main-content label[class*="cursor-pointer"],
-            #modal-backdrop button,
-            #modal-backdrop select,
-            #modal-backdrop input[type="text"],
-            #modal-backdrop input[type="date"],
-            #modal-backdrop input[type="email"],
-            #modal-backdrop input[type="number"] {
-                min-height: 44px;
-            }
-            #main-content input[type="checkbox"],
-            #modal-backdrop input[type="checkbox"] {
-                width: 1.15rem;
-                height: 1.15rem;
-            }
-        }
-
-        @media print {
-            html {
-                font-size: 16px !important;
-            }
-            #scroll-top-btn {
-                display: none !important;
-            }
-        }
-    `;
-    document.head.appendChild(style);
+function isAdmin() {
+    return window.currentUserProfile?.role === 'Office Admin';
 }
 
-/* =========================================================================
-   UTILITIES
-   ========================================================================= */
-function esc(str) {
-    return String(str === null || str === undefined ? '' : str)
+function esc(val) {
+    return String(val === null || val === undefined ? '' : val)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
@@ -106,26 +54,27 @@ function esc(str) {
 }
 
 function uid(prefix = 'id') {
-    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-}
-
-function todayStr() {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`; }  function todayStr() { const d = new Date(); const y = d.getFullYear(); const m = String(d.getMonth() + 1).padStart(2, '0'); const day = String(d.getDate()).padStart(2, '0'); return `${y}-${m}-${day}`;
 }
 
 function formatDate(val) {
     if (!val) return '—';
     const raw = String(val).trim();
-    const dateOnly = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    const d = dateOnly
-        ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
-        : new Date(raw);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+        const [y, m, d] = raw.split('-').map(Number);
+        return new Date(y, m - 1, d).toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric'
+        });
+    }
+    const d = new Date(raw);
     if (Number.isNaN(d.getTime())) return raw;
-    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    return d.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric'
+    });
 }
 
 function normalizeType(str) {
@@ -135,519 +84,232 @@ function normalizeType(str) {
 function matchesSearchQuery(fields, query) {
     const q = String(query || '').trim().toLowerCase();
     if (!q) return true;
-    const haystack = (fields || []).map(f => String(f || '').toLowerCase()).join(' ');
-    return q.split(/\s+/).every(tok => haystack.includes(tok));
+    const haystack = (Array.isArray(fields) ? fields : [fields])
+        .map(f => String(f || '').toLowerCase())
+        .join(' ');
+    return q.split(/\s+/).every(token => haystack.includes(token));
 }
 
 function getStatusBadgeClass(status) {
     switch (status) {
-        case 'Open': return 'bg-slate-200 text-slate-800';
-        case 'In Progress': return 'bg-blue-100 text-blue-800';
-        case 'Pending Office Review': return 'bg-amber-100 text-amber-800';
-        case 'Approved & Closed': return 'bg-emerald-100 text-emerald-800';
-        default: return 'bg-slate-100 text-slate-700';
+        case 'Approved & Closed':
+            return 'bg-emerald-100 text-emerald-800';
+        case 'Pending Office Review':
+            return 'bg-amber-100 text-amber-800';
+        case 'In Progress':
+            return 'bg-blue-100 text-blue-800';
+        case 'Open':
+        default:
+            return 'bg-slate-200 text-slate-800';
     }
 }
 
-function isAdmin() {
-    return window.currentUserProfile?.role === 'Office Admin';
+function compressImage(file, maxDim = 1280, quality = 0.72) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Failed to read image file.'));
+        reader.onload = (e) => {
+            const img = new Image();
+            img.onerror = () => reject(new Error('Invalid image file.'));
+            img.onload = () => {
+                let { width, height } = img;
+                if (width > maxDim || height > maxDim) {
+                    if (width > height) {
+                        height = Math.round((height * maxDim) / width);
+                        width = maxDim;
+                    } else {
+                        width = Math.round((width * maxDim) / height);
+                        height = maxDim;
+                    }
+                }
+                const canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0, width, height);
+                resolve(canvas.toDataURL('image/jpeg', quality));
+            };
+            img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+    });
 }
 
-/* =========================================================================
-   TOASTS & MODALS
-   ========================================================================= */
-function showToast(message, type = 'info' duration = 3500) {
+/* =====================================================================
+3. TOAST NOTIFICATIONS & CENTERED MODALS
+   ===================================================================== */
+function showToast(message, type = 'info', duration = 3200) {
     let container = document.getElementById('toast-container');
     if (!container) {
         container = document.createElement('div');
         container.id = 'toast-container';
-        container.className = 'fixed top-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] pointer-events-none';
+        container.className = 'fixed bottom-4 right-4 z-[90] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none';
         document.body.appendChild(container);
     }
 
-    const styles = {
-        success: 'bg-emerald-600 text-white',
-        error: 'bg-rose-600 text-white',
-        warning: 'bg-amber-500 text-slate-950',
-        info: 'bg-slate-900 text-white'
+    const palette = {
+        success: 'bg-emerald-600 text-white border-emerald-700',
+        error: 'bg-rose-600 text-white border-rose-700',
+        warning: 'bg-amber-500 text-slate-950 border-amber-600',
+        info: 'bg-slate-900 text-white border-slate-800'
     };
-    const icons = {
+    const icon = {
         success: 'fa-circle-check',
         error: 'fa-circle-exclamation',
         warning: 'fa-triangle-exclamation',
         info: 'fa-circle-info'
     };
 
-    const el = document.createElement('div');
-    el.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg text-xs font-bold flex items-center gap-2.5 transition-all duration-300 ${styles[type] || styles.info}`;
-    el.innerHTML = `<i class="fa-solid ${icons[type] || icons.info}"></i><span class="flex-1">${esc(message)}</span>`;
-    container.appendChild(el);
+    const toast = document.createElement('div');
+    toast.className = `pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-xl border shadow-lg text-xs font-bold transition-all duration-300 ${palette[type] || palette.info}`;
+    toast.innerHTML = `
+        <i class="fa-solid ${icon[type] || icon.info} text-sm shrink-0"></i>
+        <span class="leading-snug">${esc(message)}</span>
+    `;
+    container.appendChild(toast);
 
     setTimeout(() => {
-        el.style.opacity = '0';
-        el.style.transform = 'translateY(-6px)';
-        setTimeout(() => el.remove(), 280);
-    }, 3400);
+        toast.classList.add('opacity-0', 'translate-y-2');
+        setTimeout(() => toast.remove(), 300);
+    }, duration);
 }
 
-function openModal(title, bodyHtml, footerHtml = '', maxWidthCls = 'max-w-2xl') {
-    const backdrop = document.getElementById('modal-backdrop');
-    const dialog = document.getElementById('modal-dialog');
-    const titleEl = document.getElementById('modal-title');
-    const bodyEl = document.getElementById('modal-body');
-    const footerEl = document.getElementById('modal-footer');
-    if (!backdrop || !dialog) return;
-
-    dialog.className = `bg-white rounded-2xl shadow-2xl border border-slate-200 w-full ${maxWidthCls} max-h-[90vh] flex flex-col overflow-hidden`;
-    if (titleEl) titleEl.textContent = title || '';
-    if (bodyEl) bodyEl.innerHTML = bodyHtml || '';
-    if (footerEl) {
-        footerEl.innerHTML = footerHtml || '';
-        footerEl.classList.toggle('hidden', !footerHtml);
+function openModal(title, bodyHtml, footerHtml = '', maxWidthClass = 'max-w-lg') {
+    let backdrop = document.getElementById('modal-backdrop');
+    if (!backdrop) {
+        backdrop = document.createElement('div');
+        backdrop.id = 'modal-backdrop';
+        document.body.appendChild(backdrop);
     }
-    backdrop.classList.remove('hidden');
+    backdrop.className = 'fixed inset-0 z-[80] bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto';
+    backdrop.innerHTML = `
+        <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full ${maxWidthClass} max-h-[90vh] flex flex-col overflow-hidden my-auto" onclick="event.stopPropagation()">
+            <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50 shrink-0">
+                <h3 class="text-sm font-extrabold text-slate-900 truncate">${esc(title)}</h3>
+                <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 flex items-center justify-center transition">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="p-5 overflow-y-auto flex-1">${bodyHtml}</div>${footerHtml ? `<div class="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2 shrink-0">${footerHtml}</div>` : ''}
+        </div>
+    `;
+    backdrop.onclick = () => closeModal();
 }
 
 function closeModal() {
     const backdrop = document.getElementById('modal-backdrop');
-    if (backdrop) backdrop.classList.add('hidden');
-}
-
-/* =========================================================================
-   STICKY RETURN TO TOP BUTTON
-   ========================================================================= */
-function setupReturnToTopButton() {
-    if (document.getElementById('scroll-top-btn')) return;
-    const btn = document.createElement('button');
-    btn.id = 'scroll-top-btn';
-    btn.type = 'button';
-    btn.title = 'Return to Top';
-    btn.setAttribute('aria-label', 'Return to Top');
-    btn.className = 'hidden fixed bottom-5 right-5 z-40 px-3.5 py-2.5 rounded-full bg-slate-900/90 hover:bg-red-600 text-white text-xs font-extrabold shadow-lg border border-white/15 backdrop-blur flex items-center gap-1.5 transition-all';
-    btn.innerHTML = '<i class="fa-solid fa-arrow-up"></i><span>Top</span>';
-    btn.onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
-    document.body.appendChild(btn);
-
-    const toggleBtn = () => {
-        btn.classList.toggle('hidden', window.scrollY < 260);
-    };
-    window.addEventListener('scroll', toggleBtn, { passive: true });
-    toggleBtn();
-}
-
-/* =========================================================================
-   SIDEBAR NAVIGATION & LIVE BADGE COUNTS
-   ========================================================================= */
-function buildSidebarLinksHtml(activePage, admin) {
-    const linkCls = (id) => activePage === id
-        ? 'w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold transition bg-red-600 text-white shadow-sm'
-        : 'w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold transition text-slate-300 hover:bg-slate-800 hover:text-white';
-
-    const badgeSpan = (badgeId, colorCls) =>
-        `<span id="${badgeId}" class="hidden ml-auto px-2 py-0.5 rounded-full text-[10px] font-extrabold leading-none ${colorCls}"></span>`;
-
-    const primaryLinks = [
-        `<a href="index.html" class="${linkCls('workorders')}">
-            <i class="fa-solid fa-clipboard-list w-4 text-center"></i>
-            <span>Work Orders</span>
-            ${badgeSpan('nav-badge-wo', 'bg-blue-500 text-white')}
-        </a>`
-    ];
-
-    if (admin) {
-        primaryLinks.push(
-            `<a href="sites.html" class="${linkCls('sites')}">
-                <i class="fa-solid fa-building w-4 text-center"></i>
-                <span>Sites &amp; Contracts</span>
-            </a>`,
-            `<a href="queues.html#review" class="${linkCls('review')}">
-                <i class="fa-solid fa-file-pdf w-4 text-center"></i>
-                <span>Office Review</span>
-                ${badgeSpan('nav-badge-review', 'bg-amber-400 text-slate-950')}
-            </a>`,
-            `<a href="queues.html#changes" class="${linkCls('changes')}">
-                <i class="fa-solid fa-code-pull-request w-4 text-center"></i>
-                <span>Change Queue</span>
-                ${badgeSpan('nav-badge-changes', 'bg-sky-400 text-slate-950')}
-            </a>`
-        );
-    }
-${admin ? `
-    <a href="queues.html#parts" class="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition ${activePage === 'parts' ? 'bg-red-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-        <span class="flex items-center gap-2.5"><i class="fa-solid fa-gears w-4 text-center"></i><span>Parts Queue</span></span>
-        <span id="badge-parts" class="hidden px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-indigo-500 text-white">0</span>
-    </a>
-    <a href="queues.html#worequests" class="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-bold transition ${activePage === 'worequests' ? 'bg-red-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}">
-        <span class="flex items-center gap-2.5"><i class="fa-solid fa-file-circle-plus w-4 text-center"></i><span>WO Requests</span></span>
-        <span id="badge-worequests" class="hidden px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-500 text-slate-950">0</span>
-    </a>
-` : ''}
-    primaryLinks.push(
-        `<a href="queues.html#deficiencies" class="${linkCls('deficiencies')}">
-            <i class="fa-solid fa-triangle-exclamation w-4 text-center"></i>
-            <span>Fail Queue</span>
-            ${badgeSpan('nav-badge-fail', 'bg-rose-500 text-white')}
-        </a>`
-    );
-
-    const adminSection = admin ? `
-        <div class="pt-4 mt-4 border-t border-slate-800">
-            <div class="px-3 mb-2 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Admin</div>
-            <div class="space-y-1">
-                <a href="admin.html#users" class="${linkCls('users')}">
-                    <i class="fa-solid fa-users-gear w-4 text-center"></i>
-                    <span>Team &amp; Roles</span>
-                </a>
-                <a href="admin.html#tasks" class="${linkCls('tasks')}">
-                    <i class="fa-solid fa-list-check w-4 text-center"></i>
-                    <span>Task Matrix</span>
-                </a>
-                <a href="admin.html#import" class="${linkCls('import')}">
-                    <i class="fa-solid fa-file-csv w-4 text-center"></i>
-                    <span>CSV Import</span>
-                </a>
-            </div>
-        </div>
-    ` : '';
-
-    return `<div class="space-y-1">${primaryLinks.join('')}</div>${adminSection}`;
-}
-
-function setSidebarBadge(id, count) {
-    const el = document.getElementById(id);
-    if (!el) return;
-    if (count > 0) {
-        el.textContent = String(count);
-        el.classList.remove('hidden');
-    } else {
-        el.textContent = '';
-        el.classList.add('hidden');
+    if (backdrop) {
+        backdrop.className = 'hidden';
+        backdrop.innerHTML = '';
     }
 }
 
-function subscribeSidebarBadges() {
-    const admin = isAdmin();
-    const myId = window.currentUserProfile?.id || '';
-    const myName = window.currentUserProfile?.name || '';
-
-    let latestWos = [];
-    let latestDefs = [];
-
-    const recomputeWoAndFailBadges = () => {
-        const visibleWos = admin
-            ? latestWos
-            : latestWos.filter(wo => Array.isArray(wo.assignedTechIds) && wo.assignedTechIds.includes(myId));
-
-        const woActiveCount = visibleWos.filter(w => w.status === 'Open' || w.status === 'In Progress').length;
-        setSidebarBadge('nav-badge-wo', woActiveCount);
-
-        if (admin) {
-            const reviewCount = latestWos.filter(w => w.status === 'Pending Office Review').length;
-            setSidebarBadge('nav-badge-review', reviewCount);
-        }
-
-        const myWoIds = new Set(visibleWos.map(w => w.id));
-        const visibleDefs = admin
-            ? latestDefs
-            : latestDefs.filter(d => myWoIds.has(d.woId) || (myName && d.reportedBy === myName));
-
-        const failActiveCount = visibleDefs.filter(d => {
-            const st = d.status || 'Open';
-            return st === 'Open' || st === 'Open / In Progress' || st === 'Quoted / In Progress';
-        }).length;
-        setSidebarBadge('nav-badge-fail', failActiveCount);
-    };
-
-    db.collection('workOrders').onSnapshot((snap) => {
-        latestWos = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-        recomputeWoAndFailBadges();
-    }, (err) => console.error(err));
-
-    db.collection('deficiencies').onSnapshot((snap) => {
-        latestDefs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-        recomputeWoAndFailBadges();
-    }, (err) => console.error(err));
-
-    if (admin) {
-        db.collection('changeQueue').onSnapshot((snap) => {
-            const pendingCount = snap.docs
-                .map(d => d.data())
-                .filter(c => (c.status || 'Pending') === 'Pending').length;
-            setSidebarBadge('nav-badge-changes', pendingCount);
-        }, (err) => console.error(err));
-       db.collection('partsRequests').onSnapshot((snap) => {
-            const count = snap.docs.filter(d => {
-                const st = d.data().status || 'Pending';
-                return st !== 'Received / Complete' && st !== 'Cancelled';
-            }).length;
-            const el = document.getElementById('badge-parts');
-            if (el) {
-                el.textContent = count;
-                el.classList.toggle('hidden', count === 0);
-            }
-        }, () => {});
-
-        db.collection('woRequests').onSnapshot((snap) => {
-            const count = snap.docs.filter(d => {
-                const st = d.data().status || 'Pending';
-                return st !== 'WO Created' && st !== 'Completed' && st !== 'Cancelled';
-            }).length;
-            const el = document.getElementById('badge-worequests');
-            if (el) {
-                el.textContent = count;
-                el.classList.toggle('hidden', count === 0);
-            }
-        }, () => {});
+/* =====================================================================
+4. AUTHENTICATION (PIN LOGIN) & APP SHELL
+   ===================================================================== */
+function getStoredUser() {
+    try {
+        const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+        return raw ? JSON.parse(raw) : null;
+    } catch {
+        return null;
     }
 }
 
-function toggleMobileSidebar(forceOpen = null) {
-    const sidebar = document.getElementById('app-sidebar');
-    const overlay = document.getElementById('mobile-sidebar-overlay');
-    if (!sidebar || !overlay) return;
-    const isClosed = sidebar.classList.contains('-translate-x-full');
-    const open = forceOpen !== null ? forceOpen : isClosed;
-    sidebar.classList.toggle('-translate-x-full', !open);
-    overlay.classList.toggle('hidden', !open);
+function setStoredUser(profile) {
+    window.currentUserProfile = profile;
+    try {
+        if (profile) localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(profile));
+        else localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {}
 }
 
-/* =========================================================================
-   AUTHENTICATION (PIN SIGN-IN) & PAGE SHELL BOOTSTRAP
-   ========================================================================= */
-function signOutUser() {
-    localStorage.removeItem(STORAGE_USER_KEY);
-    window.currentUserProfile = null;
+function logoutUser() {
+    setStoredUser(null);
     window.location.reload();
 }
 
-function renderPinLoginScreen(onSuccess) {
-    document.body.innerHTML = `
-        <div class="min-h-screen bg-slate-900 flex items-center justify-center p-4">
-            <div class="w-full max-w-sm bg-white rounded-3xl shadow-2xl p-6 sm:p-8 space-y-6">
-                <div class="flex flex-col items-center text-center space-y-2">
-                    ${getCompanyLogoSvg('w-14 h-14')}
-                    <h1 class="text-lg font-extrabold text-slate-900">${esc(COMPANY_INFO.name)}</h1>
-                    <p class="text-xs text-slate-500">Preventive Maintenance Portal — Enter your PIN</p>
-                </div>
+function toggleMobileSidebar(open) {
+    const sidebar = document.getElementById('app-sidebar');
+    const overlay = document.getElementById('sidebar-overlay');
+    if (!sidebar || !overlay) return;
+    const shouldOpen = open !== undefined ? open : sidebar.classList.contains('-translate-x-full');
+    sidebar.classList.toggle('-translate-x-full', !shouldOpen);
+    overlay.classList.toggle('hidden', !shouldOpen);
+}
 
-                <form id="pin-login-form" class="space-y-4">
-                    <div>
-                        <label class="block text-xs font-bold text-slate-700 mb-1.5">Team PIN (4–6 digits)</label>
-                        <input id="pin-input" type="password" inputmode="numeric" maxlength="6" autocomplete="off" autofocus
-                            placeholder="••••"
-                            class="w-full text-center tracking-[0.5em] text-xl font-mono font-extrabold rounded-2xl border border-slate-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-red-500">
-                    </div>
-                    <div id="pin-error" class="hidden text-xs font-bold text-rose-600 text-center"></div>
-                    <button type="submit" id="pin-submit-btn" class="w-full py-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-sm font-extrabold shadow-sm transition">
-                        Sign In
-                    </button>
-                </form>
-
-                <div id="first-admin-setup" class="hidden pt-4 border-t border-slate-200 space-y-3 text-xs">
-                    <p class="font-bold text-slate-800 text-center">No team members found yet. Create the first Office Admin:</p>
-                    <input id="setup-admin-name" type="text" placeholder="Full Name" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                    <input id="setup-admin-pin" type="text" inputmode="numeric" maxlength="6" placeholder="4–6 Digit PIN" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold">
-                    <button type="button" id="setup-admin-btn" class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">
-                        Create First Office Admin
-                    </button>
-                </div>
-            </div>
-        </div>
-        <div id="toast-container" class="fixed top-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] pointer-events-none"></div>
-    `;
-
-    db.collection('users').limit(1).get().then((snap) => {
-        if (snap.empty) {
-            const box = document.getElementById('first-admin-setup');
-            if (box) box.classList.remove('hidden');
+function initPage(config = {}) {
+    const start = () => {
+        ensureBaseContainers();
+        const stored = getStoredUser();
+        if (stored && stored.id) {
+            window.currentUserProfile = stored;
+            mountAppShell(config);
+            refreshUserProfileInBackground(stored.id);
+        } else {
+            renderLoginScreen(config);
         }
-    }).catch(() => {});
+    };
 
-    document.getElementById('pin-login-form').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const pin = (document.getElementById('pin-input').value || '').trim();
-        const errEl = document.getElementById('pin-error');
-        const btn = document.getElementById('pin-submit-btn');
-        errEl.classList.add('hidden');
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+    } else {
+        start();
+    }
+}
 
-        if (!/^\d{4,6}$/.test(pin)) {
-            errEl.textContent = 'Enter a valid 4–6 digit PIN.';
-            errEl.classList.remove('hidden');
-            return;
-        }
+function ensureBaseContainers() {
+    if (!document.getElementById('app-shell')) {
+        const shell = document.createElement('div');
+        shell.id = 'app-shell';
+        document.body.appendChild(shell);
+    }
+    if (!document.getElementById('modal-backdrop')) {
+        const modal = document.createElement('div');
+        modal.id = 'modal-backdrop';
+        modal.className = 'hidden';
+        document.body.appendChild(modal);
+    }
+    if (!document.getElementById('toast-container')) {
+        const toast = document.createElement('div');
+        toast.id = 'toast-container';
+        toast.className = 'fixed bottom-4 right-4 z-[90] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none';
+        document.body.appendChild(toast);
+    }
+    if (!document.getElementById('print-container')) {
+        const printEl = document.createElement('div');
+        printEl.id = 'print-container';
+        printEl.className = 'hidden p-6 bg-white';
+        document.body.appendChild(printEl);
+    }
+}
 
-        btn.disabled = true;
-        btn.textContent = 'Signing in...';
-        try {
-            const snap = await db.collection('users').where('pin', '==', pin).get();
-            const match = snap.docs
-                .map(d => ({ id: d.id, ...d.data() }))
-                .find(u => (u.status || 'Active') !== 'Inactive');
-
-            if (!match) {
-                errEl.textContent = 'Invalid or inactive PIN. Please try again.';
-                errEl.classList.remove('hidden');
-                btn.disabled = false;
-                btn.textContent = 'Sign In';
+async function refreshUserProfileInBackground(userId) {
+    try {
+        const doc = await db.collection('users').doc(userId).get();
+        if (doc.exists) {
+            const data = { id: doc.id, ...doc.data() };
+            if (data.active === false) {
+                showToast('Your account has been deactivated.', 'error');
+                logoutUser();
                 return;
             }
-
-            localStorage.setItem(STORAGE_USER_KEY, match.id);
-            window.currentUserProfile = match;
-            onSuccess();
-        } catch (err) {
-            errEl.textContent = err.message || 'Sign-in failed.';
-            errEl.classList.remove('hidden');
-            btn.disabled = false;
-            btn.textContent = 'Sign In';
+            setStoredUser(data);
         }
-    });
-
-    const setupBtn = document.getElementById('setup-admin-btn');
-    if (setupBtn) {
-        setupBtn.addEventListener('click', async () => {
-            const name = (document.getElementById('setup-admin-name').value || '').trim();
-            const pin = (document.getElementById('setup-admin-pin').value || '').trim();
-            if (!name || !/^\d{4,6}$/.test(pin)) {
-                return showToast('Enter a name and a 4–6 digit PIN.', 'error');
-            }
-            const id = uid('usr');
-            const profile = {
-                id,
-                name,
-                role: 'Office Admin',
-                pin,
-                status: 'Active',
-                createdAt: new Date().toISOString()
-            };
-            await db.collection('users').doc(id).set(profile);
-            localStorage.setItem(STORAGE_USER_KEY, id);
-            window.currentUserProfile = profile;
-            onSuccess();
-        });
-    }
+    } catch {}
 }
 
-function renderAppShell({ activePage, title, subtitle, adminOnly, onReady }) {
-    const user = window.currentUserProfile;
-    const admin = isAdmin();
-
-    document.body.innerHTML = `
-        <div id="app-shell" class="min-h-screen flex bg-slate-100 text-slate-900">
-            <div id="mobile-sidebar-overlay" onclick="toggleMobileSidebar(false)" class="hidden fixed inset-0 bg-slate-950/50 z-40 lg:hidden"></div>
-
-            <aside id="app-sidebar" class="fixed lg:sticky top-0 left-0 z-50 h-screen w-64 shrink-0 bg-slate-900 text-white flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-200">
-                <div class="p-4 border-b border-slate-800 flex items-center justify-between gap-2">
-                    <a href="index.html" class="flex items-center gap-2.5 min-w-0">
-                        ${getCompanyLogoSvg('w-9 h-9 shrink-0')}
-                        <div class="min-w-0">
-                            <div class="text-xs font-extrabold tracking-tight truncate">${esc(COMPANY_INFO.name)}</div>
-                            <div class="text-[10px] font-bold uppercase tracking-wider text-red-400">PM Service Portal</div>
-                        </div>
-                    </a>
-                    <button onclick="toggleMobileSidebar(false)" class="lg:hidden p-1.5 text-slate-400 hover:text-white">
-                        <i class="fa-solid fa-xmark text-base"></i>
-                    </button>
-                </div>
-
-                <nav class="flex-1 overflow-y-auto p-3">
-                    ${buildSidebarLinksHtml(activePage, admin)}
-                </nav>
-
-                <div class="p-3 border-t border-slate-800 bg-slate-950/40 space-y-2">
-                    <div class="px-2">
-                        <div class="text-xs font-extrabold text-white truncate">${esc(user?.name || 'User')}</div>
-                        <div class="text-[10px] font-bold text-slate-400">${esc(user?.role || '')}</div>
+async function renderLoginScreen(config) {
+    const shell = document.getElementById('app-shell');
+    shell.innerHTML = `
+        <div class="min-h-screen flex items-center justify-center p-4 bg-slate-900">
+            <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-sm w-full p-6 space-y-5">
+                <div class="flex items-center gap-3">
+                    ${getCompanyLogoSvg('w-12 h-12')}
+                    <div>
+                        <div class="text-base font-extrabold text-slate-900">${esc(COMPANY_INFO.name)}</div>
+                        <div class="text-xs font-semibold text-red-700">PM Report Manager</div>
                     </div>
-                    <button onclick="signOutUser()" class="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition">
-                        <i class="fa-solid fa-right-from-bracket"></i>
-                        <span>Sign Out</span>
-                    </button>
                 </div>
-            </aside>
-
-            <div class="flex-1 min-w-0 flex flex-col">
-                <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3">
-                    <div class="flex items-center gap-3 min-w-0">
-                        <button onclick="toggleMobileSidebar(true)" class="lg:hidden p-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50">
-                            <i class="fa-solid fa-bars"></i>
-                        </button>
-                        <div class="min-w-0">
-                            <h1 class="text-base sm:text-lg font-extrabold text-slate-900 truncate">${esc(title || '')}</h1>
-                            ${subtitle ? `<p class="text-[11px] text-slate-500 truncate">${esc(subtitle)}</p>` : ''}
-                        </div>
-                    </div>
-                    <div class="hidden sm:flex items-center gap-2 text-xs font-bold text-slate-600 shrink-0">
-                        <span class="px-2.5 py-1 rounded-full ${admin ? 'bg-purple-100 text-purple-800' : 'bg-blue-100 text-blue-800'} text-[11px]">${esc(user?.role || '')}</span>
-                    </div>
-                </header>
-
-                <main id="main-content" class="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5"></main>
-            </div>
-        </div>
-
-        <div id="modal-backdrop" class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs p-3 sm:p-6 flex items-center justify-center">
-            <div id="modal-dialog" class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
-                <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
-                    <h3 id="modal-title" class="text-sm font-extrabold text-slate-900 truncate"></h3>
-                    <button onclick="closeModal()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">
-                        <i class="fa-solid fa-xmark"></i>
-                    </button>
-                </div>
-                <div id="modal-body" class="p-5 overflow-y-auto flex-1"></div>
-                <div id="modal-footer" class="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2"></div>
-            </div>
-        </div>
-
-        <div id="toast-container" class="fixed top-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] pointer-events-none"></div>
-        <div id="print-container" class="hidden p-6"></div>
-    `;
-
-    setupReturnToTopButton();
-    subscribeSidebarBadges();
-
-    if (adminOnly && !admin) {
-        const main = document.getElementById('main-content');
-        if (main) {
-            main.innerHTML = `
-                <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs space-y-3">
-                    <i class="fa-solid fa-lock text-3xl text-slate-400"></i>
-                    <p class="text-sm font-extrabold text-slate-900">Office Admin Access Required</p>
-                    <p class="text-slate-500">This page is restricted to Office Administrators.</p>
-                    <a href="index.html" class="inline-block px-4 py-2 rounded-xl bg-slate-900 text-white font-bold">Return to Work Orders</a>
-                </div>
-            `;
-        }
-        return;
-    }
-
-    if (typeof onReady === 'function') {
-        onReady();
-    }
-}
-
-async function initPage(config) {
-    injectGlobalUiStyles();
-
-    const start = () => renderAppShell(config);
-    const savedId = localStorage.getItem(STORAGE_USER_KEY);
-
-    if (savedId) {
-        try {
-            const doc = await db.collection('users').doc(savedId).get();
-            if (doc.exists) {
-                const profile = { id: doc.id, ...doc.data() };
-                if ((profile.status || 'Active') !== 'Inactive') {
-                    window.currentUserProfile = profile;
-                    start();
-                    return;
-                }
-            }
-        } catch (err) {
-            console.error('Session restore failed:', err);
-        }
-        localStorage.removeItem(STORAGE_USER_KEY);
-    }
-
-    renderPinLoginScreen(start);
-}
+                <div id="login-form-area" class="text-xs text-slate-500 py-4 text-center">
+                    <i class="fa-solid fa-spinner fa-spin mr-1.5">

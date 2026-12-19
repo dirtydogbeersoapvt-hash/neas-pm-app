@@ -33,13 +33,13 @@
     function getHashTab() {
         const h = (window.location.hash || '').replace('#', '').toLowerCase();
         if (h === 'tasks' || h === 'users' || h === 'import') return h;
-        return 'import';
+        return 'users';
     }
 
     initPage({
         activePage: activeTab,
         title: 'Administration',
-        subtitle: 'Manage CSV imports, Master Task Matrix, and Team PINs.',
+        subtitle: 'Manage Team PINs, Master Task Matrix, and CSV imports.',
         adminOnly: true,
         onReady: () => {
             window.addEventListener('hashchange', () => {
@@ -123,9 +123,9 @@
 
         main.innerHTML = `
             <div class="flex flex-wrap items-center gap-2">
-                ${tabBtn('import', 'fa-file-csv', 'CSV Import & Backup', null)}
-                ${tabBtn('tasks', 'fa-list-check', 'Task Matrix', tasks.length)}
                 ${tabBtn('users', 'fa-users-gear', 'Team & Roles (PINs)', users.length)}
+                ${tabBtn('tasks', 'fa-list-check', 'Task Matrix', tasks.length)}
+                ${tabBtn('import', 'fa-file-csv', 'CSV Import & Backup', null)}
             </div>
             ${bodyHtml}
         `;
@@ -166,7 +166,7 @@
                             </div>
                         </div>
                         <p class="text-slate-600 leading-relaxed">
-                            Required columns: <code class="bg-slate-100 px-1 rounded">Customer_Code</code>, <code class="bg-slate-100 px-1 rounded">Site_Code</code> (or <code class="bg-slate-100 px-1 rounded">Site_Key</code>), <code class="bg-slate-100 px-1 rounded">Customer_Name</code>, <code class="bg-slate-100 px-1 rounded">Site_Name</code>. Matching Site Keys update existing records cleanly.
+                            Required columns: <code class="bg-slate-100 px-1 rounded">Customer_Code</code>, <code class="bg-slate-100 px-1 rounded">Site_Code</code> (or <code class="bg-slate-100 px-1 rounded">Site_Key</code>), <code class="bg-slate-100 px-1 rounded">Customer_Name</code>, <code class="bg-slate-100 px-1 rounded">Site_Name</code>. Also imports <code class="bg-slate-100 px-1 rounded">Contract_Start_Date</code> &amp; <code class="bg-slate-100 px-1 rounded">Contract_End_Date</code>.
                         </p>
                     </div>
                     <div class="space-y-2">
@@ -361,6 +361,8 @@
                             Contact_Name: pickField(r, ['Primary_Contact_Name', 'Contact_Name', 'Contact']),
                             Contact_Phone: pickField(r, ['Primary_Contact_Phone', 'Contact_Phone', 'Phone']),
                             Contact_Email: pickField(r, ['Primary_Contact_Email', 'Contact_Email', 'Email']),
+                            Contract_Start_Date: pickField(r, ['Contract_Start_Date', 'Contract_Start', 'Start_Date']),
+                            Contract_End_Date: pickField(r, ['Contract_End_Date', 'Contract_End', 'End_Date']),
                             Contract_Status: pickField(r, ['Contract_Status', 'Status']) || 'Active',
                             updatedAt: new Date().toISOString()
                         }
@@ -463,7 +465,7 @@
 
     function downloadTemplate(type) {
         const templates = {
-            sites: 'Customer_Code,Site_Code,Site_Key,Customer_Name,Site_Name,Site_Address,Primary_Contact_Name,Primary_Contact_Phone,Primary_Contact_Email,Contract_Status\n1001,01,1001-01,Champlain Medical,Main Clinic,123 Pearl St Burlington VT,Jane Doe,802-555-0100,jane@example.com,Active\n',
+            sites: 'Customer_Code,Site_Code,Site_Key,Customer_Name,Site_Name,Site_Address,Primary_Contact_Name,Primary_Contact_Phone,Primary_Contact_Email,Contract_Start_Date,Contract_End_Date,Contract_Status\n1001,01,1001-01,Champlain Medical,Main Clinic,123 Pearl St Burlington VT,Jane Doe,802-555-0100,jane@example.com,2026-01-01,2026-12-31,Active\n',
             equipment: 'Site_Key,Equipment_ID,Equipment_Type,Manufacturer,Model,Serial,Location,Filter_1_Qty,Filter_1_Size_Type,Filter_2_Qty,Filter_2_Size_Type,Belt_1_Qty,Belt_1_Size,Belt_2_Qty,Belt_2_Size,Refrigerant_Type,Fuel_Source,Additional_Materials_Required,Equipment_Status\n1001-01,RTU-1,Rooftop Unit,Carrier,48TCED06,1234G56789,Main Roof,4,20x25x2 MERV 8,,,1,A48,,,R-410A,Natural Gas,Pan tablets,Active\n',
             tasks: 'Equipment_Type,Visit_Type,Task_Order,Task_Group_Mode,Task_Description,Reading_Label,Reading_Unit,Requires_Photo_On_Fail\nRooftop Unit,Cooling,1,Combined_Checkbox,Inspect condenser coils and clean debris,,,No\nRooftop Unit,Cooling,2,Individual_Reading,Record supply and return air temperature delta,Delta T,°F,Yes\n'
         };

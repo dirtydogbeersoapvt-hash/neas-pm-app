@@ -471,13 +471,10 @@
                     const triggerFailOn = splitSemicolonList(pickField(r, ['Trigger_Fail_On', 'Fail_On'])).join(';');
                     const conditionalRule = pickField(r, ['Conditional_Rule', 'Condition']);
                     const isOil = conditionalRule.toLowerCase().includes('oil');
-                    const combustionAlwaysPhoto = isCombustionTask(desc, groupMode);
-                    const photoOnFail = combustionAlwaysPhoto
+                    const photoAlways = pickField(r, ['Requires_Photo_Always', 'Photo_Always']) || 'No';
+                    const photoOnFail = photoAlways.toLowerCase() === 'yes'
                         ? 'Yes'
                         : (pickField(r, ['Requires_Photo_On_Fail', 'Photo_On_Fail']) || 'No');
-                    const photoAlways = combustionAlwaysPhoto
-                        ? 'Yes'
-                        : (pickField(r, ['Requires_Photo_Always', 'Photo_Always']) || 'No');
 
                     const docId = safeDocId(`${orderVal}_${desc.slice(0, 40)}_${eqTypesStr.slice(0, 28)}_${idx + 1}`);
                     records.push({
@@ -724,7 +721,7 @@
                                 const eqDisplay = t.Equipment_Types || t.Equipment_Type || '';
                                 const visitDisplay = t.Visit_Types || t.Visit_Type || 'ALL';
                                 const sortVal = t.Sort_Order ?? t.Task_Order ?? '—';
-                                const alwaysPhoto = String(t.Requires_Photo_Always || '').toLowerCase() === 'yes' || isCombustionTask(t.Task_Description, t.Task_Group_Mode);
+                                const alwaysPhoto = String(t.Requires_Photo_Always || '').toLowerCase() === 'yes';
                                 const failPhoto = !alwaysPhoto && String(t.Requires_Photo_On_Fail || '').toLowerCase() === 'yes';
                                 const isOil = t.isOil || String(t.Conditional_Rule || '').toLowerCase().includes('oil');
                                 return `
@@ -843,22 +840,7 @@
             const showReading = mode === 'Individual_Reading' || Boolean(readLbl.trim() || readUnit.trim());
             readWrap.classList.toggle('hidden', !showReading);
         }
-
-        const comb = isCombustionTask(desc, mode);
-        const alwaysCb = document.getElementById('tm-photo-always');
-        const failCb = document.getElementById('tm-photo-fail');
-        const combNote = document.getElementById('tm-comb-lock-note');
-        if (alwaysCb) {
-            if (comb) {
-                alwaysCb.checked = true;
-                alwaysCb.disabled = true;
-                if (failCb) failCb.checked = true;
-            } else {
-                alwaysCb.disabled = false;
-            }
         }
-        if (combNote) combNote.classList.toggle('hidden', !comb);
-    }
 
     function renderResponseRuleCheckboxes(selectedNotesList = null, selectedFailsList = null) {
         const respVal = document.getElementById('tm-response-opts')?.value || '';
@@ -1371,8 +1353,7 @@
         const t = taskId ? tasks.find(x => x.id === taskId) : null;
         const curResp = splitSemicolonList(t?.Response_Options).join(';');
         const curMode = t?.Task_Group_Mode || 'Standard';
-        const isComb = isCombustionTask(t?.Task_Description, curMode);
-        const alwaysPhoto = isComb || String(t?.Requires_Photo_Always || '').toLowerCase() === 'yes';
+        const alwaysPhoto = String(t?.Requires_Photo_Always || '').toLowerCase() === 'yes';
 
         const selectedEqs = splitSemicolonList(t?.Equipment_Types || t?.Equipment_Type);
         const selectedEqNorm = new Set(selectedEqs.map(normalizeType));
@@ -1527,12 +1508,9 @@
                         <span>Require photo upload when a Fail Trigger option is selected</span>
                     </label>
                     <label class="flex items-center gap-2 font-bold text-purple-800 cursor-pointer">
-                        <input id="tm-photo-always" type="checkbox" ${alwaysPhoto ? 'checked' : ''} ${isComb ? 'disabled' : ''} class="rounded text-purple-600">
+                        <input id="tm-photo-always" type="checkbox" ${alwaysPhoto ? 'checked' : ''} class="rounded text-purple-600">
                         <span>Always require photo (even on Pass)</span>
                     </label>
-                    <div id="tm-comb-lock-note" class="${isComb ? '' : 'hidden'} text-[10px] font-bold text-purple-700 pl-6">
-                        <i class="fa-solid fa-lock mr-1"></i>Combustion Efficiency / Combustion tasks always require a photo.
-                    </div>
                 </div>
             </div>
         `;
@@ -1559,8 +1537,7 @@
         const mode = document.getElementById('tm-mode').value;
         const sortOrder = parseInt(document.getElementById('tm-order').value, 10) || 10;
         const condRule = document.getElementById('tm-cond-rule').value.trim();
-        const combustionAlways = isCombustionTask(desc, mode);
-        const photoAlways = combustionAlways || Boolean(document.getElementById('tm-photo-always')?.checked);
+        const photoAlways = Boolean(document.getElementById('tm-photo-always')?.checked);
         const photoOnFail = photoAlways || Boolean(document.getElementById('tm-photo-fail')?.checked);
 
         const reqNotesList = Array.from(document.querySelectorAll('.tm-notes-cb:checked')).map(cb => cb.value.trim()).filter(Boolean);
@@ -1605,7 +1582,7 @@
                 await db.collection('tasks').add(data);
             }
             closeModal();
-            showToast(combustionAlways ? 'Task saved (Photo Always Required enforced).' : 'Task saved.', 'success');
+            showToast('Task saved.', 'success');
         } catch (err) {
             showToast(err.message || 'Failed to save task.', 'error');
         }

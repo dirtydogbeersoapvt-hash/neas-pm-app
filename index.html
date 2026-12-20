@@ -244,7 +244,7 @@
                         const units = wo.unitInspections || [];
                         const doneCount = units.filter(u => u.completed).length;
                         const pct = units.length > 0 ? Math.round((doneCount / units.length) * 100) : 0;
-                        const failCount = units.reduce((sum, u) => sum + (u.checklist || []).filter(c => c.status === 'Fail').length, 0);
+                        const failCount = units.reduce((sum, u) => sum + (u.checklist || []).filter(c => isChecklistItemFail(c)).length, 0);
                         const techNames = getWoTechNames(wo) || 'Unassigned';
                         const deletable = canDeleteWo(wo);
 
@@ -386,8 +386,31 @@
     }
 
     /* =====================================================================
-       TASK MATCHING & CHECKLIST BUILDER (EXACT CSV ORDER, GENERAL INSPECTION, OIL)
+       TASK MATCHING & CHECKLIST BUILDER (MULTI-TYPE, SORT ORDER, GROUPED, OIL)
        ===================================================================== */
+    function splitSemicolonList(val) {
+        if (Array.isArray(val)) return val.map(v => String(v || '').trim()).filter(Boolean);
+        return String(val || '')
+            .split(';')
+            .map(s => s.trim())
+            .filter(Boolean);
+    }
+
+    function isChecklistItemFail(item) {
+        const st = String(item?.status || '').trim();
+        if (!st) return false;
+        const rawTrigger = String(item?.Trigger_Fail_On || '').trim();
+        if (normalizeType(rawTrigger) === 'none') return false;
+        const triggers = rawTrigger ? splitSemicolonList(rawTrigger).map(normalizeType) : ['fail'];
+        return triggers.includes(normalizeType(st));
+    }
+
+    function isCombustionTask(desc, mode) {
+        const d = String(desc || '').toLowerCase();
+        const m = String(mode || '').toLowerCase();
+        return d.includes('combustion') || m.includes('combustion');
+    }
+
     function hasOilTag(text) {
         return /\(\s*oil\s*\)/i.test(String(text || ''));
     }
@@ -400,27 +423,60 @@
             .trim();
     }
 
+    function getTaskEqListNorm(t) {
+        const src = (Array.isArray(t.equipmentTypesList) && t.equipmentTypesList.length)
+            ? t.equipmentTypesList
+            : (t.Equipment_Types || t.Equipment_Type || '');
+        return splitSemicolonList(src).map(normalizeType);
+    }
+
+    function getTaskVisitListNorm(t) {
+        const src = (Array.isArray(t.visitTypesList) && t.visitTypesList.length)
+            ? t.visitTypesList
+            : (t.Visit_Types || t.Visit_Type || 'ALL');
+        const list = splitSemicolonList(src).map(normalizeType);
+        return list.length ? list : ['all'];
+    }
+
     function getRawTasksForEquipment(eq) {
         if (!eq) return [];
         if (Array.isArray(eq.customTasks)) return eq.customTasks;
-        return tasks.filter(t => normalizeType(t.Equipment_Type) === normalizeType(eq.Equipment_Type));
+        const eqNorm = normalizeType(eq.Equipment_Type);
+        return tasks.filter(t => {
+            const eqList = getTaskEqListNorm(t);
+            return eqList.includes('all') || eqList.includes(eqNorm);
+        });
     }
 
-    function getMatchingTasksForUnit(eq, visitTypesArr) {
+    function getMatchingTasksForUnit(eq, visitTypesArr, options = {}) {
         if (!eq || !visitTypesArr || visitTypesArr.length === 0) return [];
+        const { excludeAllOnly = false } = options;
+        const isCustom = Array.isArray(eq.customTasks);
         const raw = getRawTasksForEquipment(eq);
         const normSelected = visitTypesArr.map(v => normalizeType(v));
 
         return raw
             .filter(t => {
-                const vt = normalizeType(t.Visit_Type);
-                return vt === 'all' || normSelected.includes(vt);
+                const visitList = getTaskVisitListNorm(t);
+                const visitIsAll = visitList.includes('all');
+                const matchesVisit = visitIsAll || visitList.some(v => normSelected.includes(v));
+                if (!matchesVisit) return false;
+
+                if (excludeAllOnly) {
+                    const eqList = getTaskEqListNorm(t);
+                    const eqIsAll = !isCustom && eqList.includes('all');
+                    if (eqIsAll || visitIsAll) return false;
+                }
+                return true;
             })
             .sort((a, b) => {
+                const aOrd = parseInt(a.Sort_Order ?? a.Task_Order, 10) || 999;
+                const bOrd = parseInt(b.Sort_Order ?? b.Task_Order, 10) || 999;
+                if (aOrd !== bOrd) return aOrd - bOrd;
                 const aCsv = Number.isFinite(Number(a.csvOrder)) ? Number(a.csvOrder) : Number.MAX_SAFE_INTEGER;
                 const bCsv = Number.isFinite(Number(b.csvOrder)) ? Number(b.csvOrder) : Number.MAX_SAFE_INTEGER;
                 if (aCsv !== bCsv) return aCsv - bCsv;
-                return (parseInt(a.Task_Order, 10) || 999) - (parseInt(b.Task_Order, 10) || 999);
+                return String(a.Task_Description || '').localeCompare(String(b.Task_Description || ''));
             });
     }
 
@@ -430,31 +486,45 @@
         const combinedBuckets = new Map();
 
         matched.forEach((t) => {
-            const mode = t.Task_Group_Mode || 'Combined_Checkbox';
+            const mode = t.Task_Group_Mode || 'Standard';
+            const isGroupedMode = mode === 'Grouped' || mode === 'Combined_Checkbox';
             const rawDesc = String(t.Task_Description || '').trim();
-            const isOil = hasOilTag(rawDesc);
-            const cleanDesc = isOil ? stripOilTag(rawDesc) : rawDesc;
-            const taskOrder = parseInt(t.Task_Order, 10) || 1;
-            const reqPhotoFail = String(t.Requires_Photo_On_Fail || '').toLowerCase() === 'yes' ? 'Yes' : 'No';
+            const isOil = Boolean(t.isOil) ||
+                String(t.Conditional_Rule || '').toLowerCase().includes('oil') ||
+                hasOilTag(rawDesc);
+            const cleanDesc = hasOilTag(rawDesc) ? stripOilTag(rawDesc) : rawDesc;
+            const sortOrder = parseInt(t.Sort_Order ?? t.Task_Order, 10) || 10;
+            const combustionAlways = isCombustionTask(cleanDesc, mode);
+            const reqPhotoAlways = combustionAlways || String(t.Requires_Photo_Always || '').toLowerCase() === 'yes' ? 'Yes' : 'No';
+            const reqPhotoFail = reqPhotoAlways === 'Yes' || String(t.Requires_Photo_On_Fail || '').toLowerCase() === 'yes' ? 'Yes' : 'No';
+            const responseOpts = String(t.Response_Options || '').trim();
+            const requireNotesOn = String(t.Require_Notes_On || '').trim();
+            const triggerFailOn = String(t.Trigger_Fail_On || '').trim();
 
-            if (mode === 'Combined_Checkbox') {
-                const bucketKey = `${taskOrder}__${isOil ? 'oil' : 'std'}`;
+            if (isGroupedMode) {
+                const bucketKey = `${sortOrder}__${isOil ? 'oil' : 'std'}`;
                 if (!combinedBuckets.has(bucketKey)) {
-                    const headerTitle = taskOrder === 1
+                    const headerTitle = sortOrder === 1
                         ? (isOil ? 'General Inspection — Oil' : 'General Inspection')
                         : (isOil ? 'Inspection Checklist — Oil' : 'Inspection Checklist');
                     const item = {
                         id: uid('chk'),
-                        Task_Order: taskOrder,
+                        Sort_Order: sortOrder,
+                        Task_Order: sortOrder,
                         csvOrder: Number.isFinite(Number(t.csvOrder)) ? Number(t.csvOrder) : null,
-                        Visit_Type: t.Visit_Type || '',
-                        Task_Group_Mode: 'Combined_Checkbox',
+                        Visit_Type: t.Visit_Types || t.Visit_Type || '',
+                        Task_Group_Mode: mode,
                         Task_Description: headerTitle,
                         isOil,
+                        Conditional_Rule: t.Conditional_Rule || (isOil ? 'Oil' : ''),
+                        Response_Options: responseOpts,
+                        Require_Notes_On: requireNotesOn,
+                        Trigger_Fail_On: triggerFailOn,
                         subTasks: [],
                         Reading_Label: '',
                         Reading_Unit: '',
                         Requires_Photo_On_Fail: reqPhotoFail,
+                        Requires_Photo_Always: reqPhotoAlways,
                         status: '',
                         reading: '',
                         notes: '',
@@ -469,19 +539,29 @@
                     bucket.subTasks.push(cleanDesc);
                 }
                 if (reqPhotoFail === 'Yes') bucket.Requires_Photo_On_Fail = 'Yes';
+                if (reqPhotoAlways === 'Yes') bucket.Requires_Photo_Always = 'Yes';
+                if (!bucket.Response_Options && responseOpts) bucket.Response_Options = responseOpts;
+                if (!bucket.Require_Notes_On && requireNotesOn) bucket.Require_Notes_On = requireNotesOn;
+                if (!bucket.Trigger_Fail_On && triggerFailOn) bucket.Trigger_Fail_On = triggerFailOn;
             } else {
                 checklist.push({
                     id: uid('chk'),
-                    Task_Order: taskOrder,
+                    Sort_Order: sortOrder,
+                    Task_Order: sortOrder,
                     csvOrder: Number.isFinite(Number(t.csvOrder)) ? Number(t.csvOrder) : null,
-                    Visit_Type: t.Visit_Type || '',
+                    Visit_Type: t.Visit_Types || t.Visit_Type || '',
                     Task_Group_Mode: mode,
                     Task_Description: cleanDesc,
                     isOil,
+                    Conditional_Rule: t.Conditional_Rule || (isOil ? 'Oil' : ''),
+                    Response_Options: responseOpts,
+                    Require_Notes_On: requireNotesOn,
+                    Trigger_Fail_On: triggerFailOn,
                     subTasks: [],
                     Reading_Label: t.Reading_Label || '',
                     Reading_Unit: t.Reading_Unit || '',
                     Requires_Photo_On_Fail: reqPhotoFail,
+                    Requires_Photo_Always: reqPhotoAlways,
                     status: '',
                     reading: '',
                     notes: '',
@@ -492,7 +572,8 @@
         });
 
         checklist.forEach(item => {
-            if (item.Task_Group_Mode === 'Combined_Checkbox' && item.Task_Order !== 1 && item.subTasks.length === 1) {
+            const isGroupedMode = item.Task_Group_Mode === 'Grouped' || item.Task_Group_Mode === 'Combined_Checkbox';
+            if (isGroupedMode && item.Task_Order !== 1 && item.subTasks.length === 1) {
                 item.Task_Description = item.subTasks[0];
                 item.subTasks = [];
             }
@@ -505,20 +586,20 @@
        NEW WORK ORDER MODAL
        ===================================================================== */
     function getAvailableVisitTypes() {
-        const set = new Set();
-        tasks.forEach(t => {
-            const v = String(t.Visit_Type || '').trim();
-            if (v && v.toLowerCase() !== 'all') set.add(v);
-        });
+        const seen = new Map();
+        const addRaw = (raw) => {
+            splitSemicolonList(raw).forEach(v => {
+                const norm = normalizeType(v);
+                if (norm && norm !== 'all' && !seen.has(norm)) seen.set(norm, v);
+            });
+        };
+        tasks.forEach(t => addRaw(t.visitTypesList?.length ? t.visitTypesList : (t.Visit_Types || t.Visit_Type)));
         equipment.forEach(eq => {
             if (Array.isArray(eq.customTasks)) {
-                eq.customTasks.forEach(t => {
-                    const v = String(t.Visit_Type || '').trim();
-                    if (v && v.toLowerCase() !== 'all') set.add(v);
-                });
+                eq.customTasks.forEach(t => addRaw(t.visitTypesList?.length ? t.visitTypesList : (t.Visit_Types || t.Visit_Type)));
             }
         });
-        const list = Array.from(set).sort((a, b) => a.localeCompare(b));
+        const list = Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
         return list.length > 0 ? list : ['Cooling', 'Heating', 'Filter Change'];
     }
 
@@ -549,7 +630,7 @@
         const visitArr = Array.from(newWoVisitTypes);
         const siteUnits = equipment.filter(e => e.siteKey === newWoSiteKey && (e.Equipment_Status || 'Active') !== 'Decommissioned');
         siteUnits.forEach(eq => {
-            if (getMatchingTasksForUnit(eq, visitArr).length > 0) {
+            if (getMatchingTasksForUnit(eq, visitArr, { excludeAllOnly: true }).length > 0) {
                 newWoSelectedEqIds.add(eq.id);
             }
         });
@@ -667,9 +748,24 @@
                     ` : `
                         <div class="max-h-48 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
                             ${siteUnits.map(eq => {
-                                const taskCount = visitArr.length > 0 ? getMatchingTasksForUnit(eq, visitArr).length : 0;
+                                const specificCount = visitArr.length > 0 ? getMatchingTasksForUnit(eq, visitArr, { excludeAllOnly: true }).length : 0;
+                                const totalCount = visitArr.length > 0 ? getMatchingTasksForUnit(eq, visitArr).length : 0;
                                 const isChecked = newWoSelectedEqIds.has(eq.id);
                                 const locInfo = [eq.Equipment_Location || eq.Location, eq.Area_Served].filter(Boolean).join(' • ');
+                                let badgeText = 'Select visit type';
+                                let badgeCls = 'text-slate-400';
+                                if (visitArr.length > 0) {
+                                    if (specificCount > 0) {
+                                        badgeText = `${totalCount} task${totalCount === 1 ? '' : 's'}`;
+                                        badgeCls = 'text-emerald-700';
+                                    } else if (totalCount > 0) {
+                                        badgeText = `No visit-specific tasks (${totalCount} ALL)`;
+                                        badgeCls = 'text-slate-400';
+                                    } else {
+                                        badgeText = 'No matching tasks';
+                                        badgeCls = 'text-slate-400';
+                                    }
+                                }
                                 return `
                                     <label class="flex items-center justify-between gap-2 px-3 py-2 cursor-pointer hover:bg-slate-50">
                                         <div class="flex items-center gap-2.5 min-w-0">
@@ -678,8 +774,8 @@
                                             <span class="px-2 py-0.5 rounded bg-blue-50 text-blue-800 text-[10px] font-bold">${esc(eq.Equipment_Type)}</span>
                                             ${locInfo ? `<span class="text-[11px] text-slate-400 truncate">${esc(locInfo)}</span>` : ''}
                                         </div>
-                                        <span class="text-[10px] font-bold shrink-0 ${taskCount > 0 ? 'text-emerald-700' : 'text-slate-400'}">
-                                            ${visitArr.length === 0 ? 'Select visit type' : (taskCount > 0 ? `${taskCount} task${taskCount === 1 ? '' : 's'}` : 'No matching tasks')}
+                                        <span class="text-[10px] font-bold shrink-0 ${badgeCls}">
+                                            ${badgeText}
                                         </span>
                                     </label>
                                 `;

@@ -90,8 +90,9 @@ function getTaskCardType(item) {
         if (/customer\s+review/i.test(matchText) || (subTasks.length === 1 && /customer\s+review/i.test(subTasks[0]))) {
             return 'customerReview';
         }
-        if (mode === 'Combined_Checkbox' && subTasks.length > 0) {
+        if ((mode === 'Grouped' || mode === 'Combined_Checkbox') && subTasks.length > 0) {
             return 'combined';
+        }
         }
         if (mode === 'Combustion_Analysis' || /combustion/i.test(matchText)) return 'combustion';
         if (/\b(voltage|volts?)\b/i.test(matchText)) return 'voltage';
@@ -385,16 +386,80 @@ function getTaskCardType(item) {
     /* =====================================================================
        TASK CARD RENDERERS
        ===================================================================== */
-    function renderPassFailNaButtons(idx, status) {
-        const btn = (val, label, activeCls) => {
-            const on = status === val;
-            return `<button type="button" onclick="setTaskStatus(${idx}, '${val}')" class="px-3.5 py-2 rounded-xl text-xs font-extrabold transition border ${on ? activeCls : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'}">${label}</button>`;
-        };
+    function splitSemicolonList(val) {
+        if (Array.isArray(val)) return val.map(v => String(v || '').trim()).filter(Boolean);
+        return String(val || '')
+            .split(';')
+            .map(s => s.trim())
+            .filter(Boolean);
+    }
+
+    function getTaskResponseOptions(item) {
+        const opts = splitSemicolonList(item?.Response_Options);
+        return opts.length > 0 ? opts : ['Pass', 'Fail', 'N/A'];
+    }
+
+    function isTaskNotesRequired(item) {
+        const st = String(item?.status || '').trim();
+        if (!st || normalizeType(st) === 'n/a') return false;
+        const raw = String(item?.Require_Notes_On || '').trim();
+        if (normalizeType(raw) === 'none') return false;
+        const list = raw ? splitSemicolonList(raw).map(normalizeType) : ['fail'];
+        return list.includes(normalizeType(st));
+    }
+
+    function isTaskFailTriggered(item) {
+        const st = String(item?.status || '').trim();
+        if (!st || normalizeType(st) === 'n/a') return false;
+        const raw = String(item?.Trigger_Fail_On || '').trim();
+        if (normalizeType(raw) === 'none') return false;
+        const list = raw ? splitSemicolonList(raw).map(normalizeType) : ['fail'];
+        return list.includes(normalizeType(st));
+    }
+
+    function isTaskPhotoAlwaysRequired(item, type) {
+        return type === 'combustion' || String(item?.Requires_Photo_Always || '').toLowerCase() === 'yes';
+    }
+
+    function getResponseButtonActiveClass(opt, item) {
+        const norm = normalizeType(opt);
+        const rawTrigger = String(item?.Trigger_Fail_On || '').trim();
+        const triggers = normalizeType(rawTrigger) === 'none'
+            ? []
+            : (rawTrigger ? splitSemicolonList(rawTrigger).map(normalizeType) : ['fail']);
+
+        if (triggers.includes(norm) || norm === 'fail') {
+            return 'bg-rose-600 border-rose-600 text-white shadow-sm';
+        }
+        if (norm === 'pass' || norm === 'done' || norm === 'replaced' || norm === 'complete') {
+            return 'bg-emerald-600 border-emerald-600 text-white shadow-sm';
+        }
+        if (norm === 'not done' || norm === 'not replaced') {
+            return 'bg-amber-500 border-amber-500 text-slate-950 shadow-sm';
+        }
+        if (norm === 'change') {
+            return 'bg-blue-600 border-blue-600 text-white shadow-sm';
+        }
+        if (norm === 'no change' || norm === 'n/a') {
+            return 'bg-slate-700 border-slate-700 text-white shadow-sm';
+        }
+        return 'bg-slate-900 border-slate-900 text-white shadow-sm';
+    }
+
+    function renderResponseButtons(idx, item) {
+        const options = getTaskResponseOptions(item);
+        const status = item.status || '';
+        const wrapCls = options.length >= 4
+            ? 'grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 shrink-0'
+            : 'flex flex-wrap items-center gap-1.5 shrink-0';
+
         return `
-            <div class="flex items-center gap-1.5 shrink-0">
-                ${btn('Pass', 'Pass', 'bg-emerald-600 border-emerald-600 text-white shadow-sm')}
-                ${btn('Fail', 'Fail', 'bg-rose-600 border-rose-600 text-white shadow-sm')}
-                ${btn('N/A', 'N/A', 'bg-slate-700 border-slate-700 text-white shadow-sm')}
+            <div class="${wrapCls}">
+                ${options.map(opt => {
+                    const on = status === opt;
+                    const activeCls = getResponseButtonActiveClass(opt, item);
+                    return `<button type="button" onclick="setTaskStatus(${idx}, '${esc(opt)}')" class="px-3 py-2 rounded-xl text-xs font-extrabold transition border text-center ${on ? activeCls : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'}">${esc(opt)}</button>`;
+                }).join('')}
             </div>
         `;
     }
@@ -464,16 +529,23 @@ function getTaskCardType(item) {
         if (item.isOil && !isOilFuelSelected()) return '';
         const type = getTaskCardType(item);
         const errMsg = validationErrors.get(item.id) || '';
-        const borderCls = errMsg
-            ? 'border-rose-400 ring-2 ring-rose-200'
-            : (item.status === 'Fail' ? 'border-rose-200' : (item.status === 'Pass' || item.status === 'Complete' ? 'border-emerald-200' : 'border-slate-200'));
-
-        const showOilBadge = Boolean(item.isOil && !/\boil\b/i.test(item.Task_Description || ''));
-        const isNa = item.status === 'N/A';
-        const isFail = item.status === 'Fail';
+        const normStatus = normalizeType(item.status);
+        const isNa = normStatus === 'n/a';
+        const isFailTriggered = isTaskFailTriggered(item);
+        const notesRequired = isTaskNotesRequired(item);
+        const photoAlways = isTaskPhotoAlwaysRequired(item, type);
         const photoReqOnFail = String(item.Requires_Photo_On_Fail || '').toLowerCase() === 'yes';
 
-        let statusControl = renderPassFailNaButtons(idx, item.status);
+        let borderCls = 'border-slate-200';
+        if (errMsg) borderCls = 'border-rose-400 ring-2 ring-rose-200';
+        else if (isFailTriggered) borderCls = 'border-rose-200';
+        else if (['pass', 'done', 'replaced', 'complete'].includes(normStatus)) borderCls = 'border-emerald-200';
+        else if (['not done', 'not replaced'].includes(normStatus)) borderCls = 'border-amber-200';
+        else if (normStatus === 'change') borderCls = 'border-blue-200';
+
+        const showOilBadge = Boolean(item.isOil && !/\boil\b/i.test(item.Task_Description || ''));
+
+        let statusControl = renderResponseButtons(idx, item);
         if (type === 'customerReview') {
             statusControl = renderCompleteOnlyButton(idx, item.status);
         } else if (type === 'fuel' || type === 'controls') {
@@ -736,8 +808,8 @@ function getTaskCardType(item) {
             `;
         }
 
-        const requirePhoto = (type === 'combustion' && (item.status === 'Pass' || item.status === 'Fail'))
-            || (isFail && photoReqOnFail);
+        const requirePhoto = (!isNa && Boolean(item.status) && photoAlways)
+            || (isFailTriggered && photoReqOnFail);
 
         const showPhotoUploader = (type !== 'fuel' && type !== 'controls' && type !== 'customerReview');
 
@@ -748,7 +820,7 @@ function getTaskCardType(item) {
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="text-sm font-extrabold text-slate-900">${esc(item.Task_Description)}</span>
                             ${showOilBadge ? '<span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">Oil</span>' : ''}
-                            ${type === 'combustion' ? '<span class="px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-[10px] font-bold">Photo Required for Pass &amp; Fail</span>' : ''}
+                            ${photoAlways ? '<span class="px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-[10px] font-bold">Photo Required</span>' : ''}
                         </div>
                     </div>
                     ${statusControl}
@@ -764,8 +836,8 @@ function getTaskCardType(item) {
 
                 <div class="pt-1">
                     <input type="text" value="${esc(item.notes || '')}" oninput="localUnit.checklist[${idx}].notes=this.value; clearItemError(${idx}); markDirty();"
-                        placeholder="${isFail ? 'Required: describe deficiency / failure details...' : 'Optional notes...'}"
-                        class="w-full rounded-xl border ${isFail && !String(item.notes || '').trim() ? 'border-rose-300 bg-rose-50/40' : 'border-slate-200 bg-slate-50/50'} px-3 py-2 text-xs">
+                        placeholder="${notesRequired ? `Required: add notes for "${item.status}"...` : 'Optional notes...'}"
+                        class="w-full rounded-xl border ${notesRequired && !String(item.notes || '').trim() ? 'border-rose-300 bg-rose-50/40' : 'border-slate-200 bg-slate-50/50'} px-3 py-2 text-xs">
                 </div>
 
                 ${showPhotoUploader ? renderTaskPhotos(item, idx, requirePhoto) : ''}
@@ -1031,29 +1103,36 @@ function getTaskCardType(item) {
             }
 
             if (!st) {
-                errors.set(item.id, 'Select Pass, Fail, or N/A.');
+                errors.set(item.id, `Select ${getTaskResponseOptions(item).join(', ')}.`);
                 return;
             }
 
-            if (st === 'N/A') return;
+            if (normalizeType(st) === 'n/a') return;
 
-            if (st === 'Fail' && !String(item.notes || '').trim()) {
-                errors.set(item.id, 'Notes are required when marked Fail.');
+            if (isTaskNotesRequired(item) && !String(item.notes || '').trim()) {
+                errors.set(item.id, `Notes are required when marked ${st}.`);
                 return;
             }
 
+            const photoAlways = isTaskPhotoAlwaysRequired(item, type);
             const photoReqOnFail = String(item.Requires_Photo_On_Fail || '').toLowerCase() === 'yes';
-            if (st === 'Fail' && photoReqOnFail && (item.photos || []).length === 0) {
-                errors.set(item.id, 'A photo is required when this task is marked Fail.');
+
+            if (photoAlways && (item.photos || []).length === 0) {
+                errors.set(
+                    item.id,
+                    type === 'combustion'
+                        ? 'A combustion printout/analyzer photo is mandatory.'
+                        : 'A photo is required for this task.'
+                );
                 return;
             }
 
-            if (type === 'combustion') {
-                if ((item.photos || []).length === 0) {
-                    errors.set(item.id, 'A combustion printout/analyzer photo is mandatory for Pass and Fail.');
-                    return;
-                }
-            } else if (type === 'voltage') {
+            if (isTaskFailTriggered(item) && photoReqOnFail && (item.photos || []).length === 0) {
+                errors.set(item.id, `A photo is required when marked ${st}.`);
+                return;
+            }
+
+            if (type === 'voltage') {
                 for (const e of (item.voltageEntries || [])) {
                     if (!e.ratedVoltage) {
                         errors.set(item.id, 'Select a Rated Voltage for every Voltage reading.');
@@ -1142,7 +1221,7 @@ function getTaskCardType(item) {
        const oilSelected = isOilFuelSelected();
         localUnit.checklist.forEach(item => {
             if (item.isOil && !oilSelected) return;
-            if (item.status === 'Fail') {
+            if (isTaskFailTriggered(item)) {
                 failCount++;
                 const defDocId = `${currentWo.id}__${localUnit.eqId}__${item.id}`.replace(/[\/\\.#$\[\]\s]+/g, '_').slice(0, 120);
                 batch.set(db.collection('deficiencies').doc(defDocId), {
@@ -1155,6 +1234,7 @@ function getTaskCardType(item) {
                     equipmentType: localUnit.equipmentType,
                     taskId: item.id,
                     taskDescription: item.Task_Description,
+                    responseStatus: item.status || 'Fail',
                     notes: item.notes || '',
                     photos: item.photos || [],
                     status: 'Open',
@@ -1341,7 +1421,7 @@ function getTaskCardType(item) {
         const oilSelected = typeof isOilFuelSelected === 'function' ? isOilFuelSelected() : true;
         return (localUnit?.checklist || []).filter(item => {
             if (item.isOil && !oilSelected) return false;
-            return item.status === 'Fail';
+            return isTaskFailTriggered(item);
         });
     }
 

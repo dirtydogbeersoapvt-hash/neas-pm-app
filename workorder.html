@@ -486,6 +486,38 @@
         return false;
     }
 
+    function splitSemicolonList(val) {
+        if (Array.isArray(val)) return val.map(v => String(v || '').trim()).filter(Boolean);
+        return String(val || '')
+            .split(';')
+            .map(s => s.trim())
+            .filter(Boolean);
+    }
+
+    function isChecklistItemFail(item) {
+        const st = String(item?.status || '').trim();
+        if (!st || normalizeType(st) === 'n/a') return false;
+        const raw = String(item?.Trigger_Fail_On || '').trim();
+        if (normalizeType(raw) === 'none') return false;
+        const triggers = raw ? splitSemicolonList(raw).map(normalizeType) : ['fail'];
+        return triggers.includes(normalizeType(st));
+    }
+
+    function isChecklistItemPositive(item) {
+        if (isChecklistItemFail(item)) return false;
+        const norm = normalizeType(item?.status);
+        return ['pass', 'done', 'replaced', 'complete'].includes(norm);
+    }
+
+    function getPdfResultClass(item, isMultiRecorded) {
+        if (isChecklistItemFail(item)) return 'text-rose-700 bg-rose-50';
+        const norm = normalizeType(item?.status);
+        if (isMultiRecorded || ['pass', 'done', 'replaced', 'complete'].includes(norm)) return 'text-emerald-700';
+        if (['not done', 'not replaced'].includes(norm)) return 'text-amber-700 bg-amber-50';
+        if (norm === 'change') return 'text-blue-700 bg-blue-50';
+        return 'text-slate-500';
+    }
+
     /* =====================================================================
        MAIN WORK ORDER RENDER
        ===================================================================== */
@@ -498,7 +530,7 @@
         const sortedUnits = getSortedUnits(units);
         const doneCount = units.filter(u => u.completed).length;
         const pct = units.length > 0 ? Math.round((doneCount / units.length) * 100) : 0;
-        const totalFails = units.reduce((sum, u) => sum + (u.checklist || []).filter(c => c.status === 'Fail').length, 0);
+        const totalFails = units.reduce((sum, u) => sum + getVisibleChecklist(u, findEquipmentForUnit(u)).filter(c => isChecklistItemFail(c)).length, 0);
 
         const techNames = Array.from(new Set(currentWo.assignedTechIds || []))
             .map(id => users.find(u => u.id === id)?.name)
@@ -533,8 +565,6 @@
                             <i class="fa-solid fa-file-pdf mr-1.5"></i>Customer PDF Report
                         </button>
                     ` : ''}
-                        <i class="fa-solid fa-file-pdf mr-1.5"></i>Customer PDF Report
-                    </button>
                 </div>
             </div>
 
@@ -758,7 +788,7 @@
                             const areaServed = eq?.Area_Served || '';
                          const tasksList = getVisibleChecklist(u, eq);
                             const answered = tasksList.filter(isChecklistItemAnswered).length;
-                            const fails = tasksList.filter(c => c.status === 'Fail').length;
+                           const fails = tasksList.filter(c => isChecklistItemFail(c)).length;
                             const rowBg = u.completed ? 'bg-emerald-50/70 hover:bg-emerald-100/60' : 'hover:bg-slate-50';
 
                             return `
@@ -1067,7 +1097,7 @@
             .map(id => users.find(u => u.id === id)?.name)
             .filter(Boolean)
             .join(', ') || 'Service Technician';
-        const totalFails = units.reduce((sum, u) => sum + (u.checklist || []).filter(c => c.status === 'Fail').length, 0);
+        const totalFails = units.reduce((sum, u) => sum + getVisibleChecklist(u, findEquipmentForUnit(u)).filter(c => isChecklistItemFail(c)).length, 0);
         const contactName = currentSite?.Contact_Name || currentSite?.Primary_Contact_Name || '';
 
         printEl.innerHTML = `
@@ -1120,8 +1150,8 @@
                             <tbody>
                                ${units.map(u => {
                                     const visTasks = getVisibleChecklist(u, findEquipmentForUnit(u));
-                                    const passC = visTasks.filter(c => c.status === 'Pass' || c.status === 'Complete').length;
-                                    const failC = visTasks.filter(c => c.status === 'Fail').length;
+                                    const passC = visTasks.filter(c => isChecklistItemPositive(c)).length;
+                                    const failC = visTasks.filter(c => isChecklistItemFail(c)).length;
                                     return `
                                         <tr>
                                             <td class="p-2 border border-slate-300 font-mono font-bold">${esc(u.equipmentTag)}</td>
@@ -1171,7 +1201,7 @@
                             <table class="w-full text-left border border-slate-300">
                                 <thead class="bg-slate-100">
                                     <tr>
-                                        <th class="p-2 border border-slate-300 w-20">Result</th>
+                                        <th class="p-2 border border-slate-300 w-28">Result</th>
                                         <th class="p-2 border border-slate-300">Inspection Task</th>
                                         <th class="p-2 border border-slate-300 w-64">Readings &amp; Notes</th>
                                     </tr>
@@ -1180,9 +1210,7 @@
                                    ${getVisibleChecklist(u, eq).map(item => {
                                         const isMultiRecorded = !item.status && ((item.fuelTypes || []).length > 0 || (item.controlTypes || []).length > 0);
                                         const displayResult = item.status || (isMultiRecorded ? 'Recorded' : '—');
-                                        const resultCls = item.status === 'Fail'
-                                            ? 'text-rose-700 bg-rose-50'
-                                            : (item.status === 'Pass' || item.status === 'Complete' || isMultiRecorded ? 'text-emerald-700' : 'text-slate-500');
+                                        const resultCls = getPdfResultClass(item, isMultiRecorded);
                                         const showOil = Boolean(item.isOil && !/\boil\b/i.test(item.Task_Description || ''));
 
                                         return `

@@ -80,7 +80,7 @@
         }
     });
 
-ffunction getTaskCardType(item) {
+function getTaskCardType(item) {
         if (!item) return 'standard';
         const mode = item.Task_Group_Mode || 'Combined_Checkbox';
         const desc = String(item.Task_Description || '');

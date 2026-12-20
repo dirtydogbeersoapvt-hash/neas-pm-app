@@ -21,7 +21,11 @@
     let users = [];
     let sitesCount = 0;
     let equipmentCount = 0;
+    let equipmentList = [];
     let equipmentTypesFromDb = [];
+    let masterEquipmentTypes = [];
+    let masterVisitTypes = [];
+    let masterListsLoaded = false;
 
     let activeTab = getHashTab();
     let taskSearch = '';
@@ -98,11 +102,30 @@
 
         db.collection('equipment').onSnapshot((snap) => {
             equipmentCount = snap.size;
+            equipmentList = snap.docs.map(d => {
+                const data = d.data() || {};
+                return {
+                    id: d.id,
+                    Equipment_ID: data.Equipment_ID || '',
+                    Equipment_Type: String(data.Equipment_Type || '').trim(),
+                    siteKey: data.siteKey || ''
+                };
+            });
             equipmentTypesFromDb = Array.from(new Set(
-                snap.docs.map(d => String(d.data()?.Equipment_Type || '').trim()).filter(Boolean)
+                equipmentList.map(e => e.Equipment_Type).filter(Boolean)
             )).sort();
-            if (activeTab === 'import') renderAdminPage();
+            if (activeTab === 'import' || activeTab === 'tasks') renderAdminPage();
+            if (document.getElementById('master-types-modal-root')) renderMasterTypesModalBody();
         });
+
+        db.collection('settings').doc('masterLists').onSnapshot((doc) => {
+            const d = doc.exists ? (doc.data() || {}) : {};
+            masterEquipmentTypes = Array.isArray(d.equipmentTypes) ? d.equipmentTypes.map(v => String(v || '').trim()).filter(Boolean) : [];
+            masterVisitTypes = Array.isArray(d.visitTypes) ? d.visitTypes.map(v => String(v || '').trim()).filter(Boolean) : [];
+            masterListsLoaded = true;
+            if (activeTab === 'import' || activeTab === 'tasks') renderAdminPage();
+            if (document.getElementById('master-types-modal-root')) renderMasterTypesModalBody();
+        }, (err) => console.error(err));
     }
 
     function renderAdminPage() {
@@ -140,6 +163,7 @@
        ===================================================================== */
     function renderImportTab() {
         return `
+            ${renderTypeMismatchBanner()}
             <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
                 <div class="bg-white rounded-2xl border border-slate-200 p-4">
                     <div class="text-slate-400 font-bold uppercase text-[10px]">Sites in Cloud</div>
@@ -492,7 +516,36 @@
             }
 
             const total = await commitInChunks(target, records, statusText);
-            showToast(`Imported ${total} ${target} record(s) to Firebase.`, 'success');
+            let flaggedCount = 0;
+            if (target === 'equipment' && masterEquipmentTypes.length > 0) {
+                const badEq = new Set();
+                records.forEach(r => {
+                    const et = String(r.data?.Equipment_Type || '').trim();
+                    if (et && isEqTypeMismatched(et)) badEq.add(normalizeType(et));
+                });
+                flaggedCount = badEq.size;
+            } else if (target === 'tasks') {
+                const badTypes = new Set();
+                records.forEach(r => {
+                    if (masterEquipmentTypes.length > 0) {
+                        (r.data?.equipmentTypesList || []).forEach(et => {
+                            if (isEqTypeMismatched(et)) badTypes.add(`eq:${normalizeType(et)}`);
+                        });
+                    }
+                    if (masterVisitTypes.length > 0) {
+                        (r.data?.visitTypesList || []).forEach(vt => {
+                            if (isVisitTypeMismatched(vt)) badTypes.add(`vt:${normalizeType(vt)}`);
+                        });
+                    }
+                });
+                flaggedCount = badTypes.size;
+            }
+
+            if (flaggedCount > 0) {
+                showToast(`Imported ${total} ${target} record(s). ${flaggedCount} unrecognized type(s) flagged — open Manage Types to review.`, 'warning');
+            } else {
+                showToast(`Imported ${total} ${target} record(s) to Firebase.`, 'success');
+            }
         } catch (err) {
             console.error(err);
             showToast(err.message || 'CSV import failed.', 'error');
@@ -616,7 +669,10 @@
                 return String(a.Task_Description || '').localeCompare(String(b.Task_Description || ''));
             });
 
+        const mismatchSummary = getTypeMismatches();
+
         return `
+            ${renderTypeMismatchBanner()}
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
                     <input id="task-search-input" type="text" value="${esc(taskSearch)}" oninput="taskSearch=this.value; renderAdminPage(); refocusInput('task-search-input');" placeholder="Search tasks..." class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-56">
@@ -629,7 +685,12 @@
                         ${visitTypes.map(vt => `<option value="${esc(vt)}" ${taskVisitFilter === vt ? 'selected' : ''}>${esc(vt)}</option>`).join('')}
                     </select>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <button onclick="openMasterTypesModal()" class="px-3.5 py-2 rounded-xl border ${mismatchSummary.totalCount > 0 ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'} font-bold flex items-center gap-1.5">
+                        <i class="fa-solid fa-tags ${mismatchSummary.totalCount > 0 ? 'text-amber-600' : 'text-slate-500'}"></i>
+                        <span>Manage Types</span>
+                        ${mismatchSummary.totalCount > 0 ? `<span class="px-1.5 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-extrabold">${mismatchSummary.totalCount}</span>` : ''}
+                    </button>
                     ${tasks.length > 0 ? `
                         <button onclick="clearAllTasks()" class="px-3.5 py-2 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold">
                             <i class="fa-solid fa-trash-can mr-1.5"></i>Clear Matrix
@@ -679,12 +740,26 @@
                                     </td>
                                     <td class="px-4 py-3 text-slate-700 max-w-[200px]">
                                         <div class="flex flex-wrap gap-1">
-                                            ${splitSemicolonList(eqDisplay).map(eq => `<span class="px-2 py-0.5 rounded-md ${normalizeType(eq) === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-800'} font-bold text-[10px]">${esc(eq)}</span>`).join('')}
+                                            ${splitSemicolonList(eqDisplay).map(eq => {
+                                                const isAll = normalizeType(eq) === 'all';
+                                                const bad = !isAll && isEqTypeMismatched(eq);
+                                                const cls = isAll
+                                                    ? 'bg-slate-900 text-white'
+                                                    : (bad ? 'bg-amber-100 text-amber-900 border border-amber-400' : 'bg-slate-100 text-slate-800');
+                                                return `<span title="${bad ? 'Not in Master Equipment Types — click Manage Types to update' : ''}" class="px-2 py-0.5 rounded-md ${cls} font-bold text-[10px]">${bad ? '<i class="fa-solid fa-triangle-exclamation text-amber-600 mr-1"></i>' : ''}${esc(eq)}</span>`;
+                                            }).join('')}
                                         </div>
                                     </td>
                                     <td class="px-4 py-3 text-slate-700 max-w-[160px]">
                                         <div class="flex flex-wrap gap-1">
-                                            ${splitSemicolonList(visitDisplay).map(vt => `<span class="px-2 py-0.5 rounded-md ${normalizeType(vt) === 'all' ? 'bg-slate-800 text-white' : 'bg-blue-50 text-blue-800'} font-bold text-[10px]">${esc(vt)}</span>`).join('')}
+                                            ${splitSemicolonList(visitDisplay).map(vt => {
+                                                const isAll = normalizeType(vt) === 'all';
+                                                const bad = !isAll && isVisitTypeMismatched(vt);
+                                                const cls = isAll
+                                                    ? 'bg-slate-800 text-white'
+                                                    : (bad ? 'bg-amber-100 text-amber-900 border border-amber-400' : 'bg-blue-50 text-blue-800');
+                                                return `<span title="${bad ? 'Not in Master Visit Types — click Manage Types to update' : ''}" class="px-2 py-0.5 rounded-md ${cls} font-bold text-[10px]">${bad ? '<i class="fa-solid fa-triangle-exclamation text-amber-600 mr-1"></i>' : ''}${esc(vt)}</span>`;
+                                            }).join('')}
                                         </div>
                                     </td>
                                     <td class="px-4 py-3 text-[11px] text-slate-600 space-y-1 whitespace-nowrap">
@@ -820,6 +895,478 @@
         }
     }
 
+    /* =====================================================================
+       MASTER EQUIPMENT & VISIT TYPES MANAGER + MISMATCH DETECTION
+       ===================================================================== */
+    function isEqTypeMismatched(val) {
+        const norm = normalizeType(val);
+        if (!norm || norm === 'all' || masterEquipmentTypes.length === 0) return false;
+        return !masterEquipmentTypes.some(m => normalizeType(m) === norm);
+    }
+
+    function isVisitTypeMismatched(val) {
+        const norm = normalizeType(val);
+        if (!norm || norm === 'all' || masterVisitTypes.length === 0) return false;
+        return !masterVisitTypes.some(m => normalizeType(m) === norm);
+    }
+
+    function getTypeMismatches() {
+        const eqMap = new Map();
+        const visitMap = new Map();
+
+        if (masterEquipmentTypes.length > 0) {
+            equipmentList.forEach(e => {
+                const raw = String(e.Equipment_Type || '').trim();
+                if (!raw || !isEqTypeMismatched(raw)) return;
+                const norm = normalizeType(raw);
+                if (!eqMap.has(norm)) eqMap.set(norm, { raw, eqCount: 0, taskCount: 0 });
+                eqMap.get(norm).eqCount++;
+            });
+
+            tasks.forEach(t => {
+                const seenInTask = new Set();
+                splitSemicolonList(t.Equipment_Types || t.Equipment_Type).forEach(raw => {
+                    if (!isEqTypeMismatched(raw)) return;
+                    const norm = normalizeType(raw);
+                    if (seenInTask.has(norm)) return;
+                    seenInTask.add(norm);
+                    if (!eqMap.has(norm)) eqMap.set(norm, { raw, eqCount: 0, taskCount: 0 });
+                    eqMap.get(norm).taskCount++;
+                });
+            });
+        }
+
+        if (masterVisitTypes.length > 0) {
+            tasks.forEach(t => {
+                const seenInTask = new Set();
+                splitSemicolonList(t.Visit_Types || t.Visit_Type).forEach(raw => {
+                    if (!isVisitTypeMismatched(raw)) return;
+                    const norm = normalizeType(raw);
+                    if (seenInTask.has(norm)) return;
+                    seenInTask.add(norm);
+                    if (!visitMap.has(norm)) visitMap.set(norm, { raw, taskCount: 0 });
+                    visitMap.get(norm).taskCount++;
+                });
+            });
+        }
+
+        const eqMismatches = Array.from(eqMap.values()).sort((a, b) => a.raw.localeCompare(b.raw));
+        const visitMismatches = Array.from(visitMap.values()).sort((a, b) => a.raw.localeCompare(b.raw));
+        return {
+            eqMismatches,
+            visitMismatches,
+            totalCount: eqMismatches.length + visitMismatches.length
+        };
+    }
+
+    function renderTypeMismatchBanner() {
+        const { eqMismatches, visitMismatches, totalCount } = getTypeMismatches();
+        if (totalCount === 0) return '';
+
+        const parts = [];
+        if (eqMismatches.length > 0) {
+            parts.push(`<strong>${eqMismatches.length}</strong> unrecognized Equipment Type${eqMismatches.length === 1 ? '' : 's'}`);
+        }
+        if (visitMismatches.length > 0) {
+            parts.push(`<strong>${visitMismatches.length}</strong> unrecognized Visit Type${visitMismatches.length === 1 ? '' : 's'}`);
+        }
+
+        return `
+            <div class="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs shadow-sm">
+                <div class="flex items-start gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-amber-200/80 text-amber-800 flex items-center justify-center shrink-0">
+                        <i class="fa-solid fa-triangle-exclamation text-sm"></i>
+                    </div>
+                    <div>
+                        <div class="font-extrabold text-amber-950">Unrecognized Equipment or Visit Types Detected</div>
+                        <p class="text-amber-900 mt-0.5">
+                            Found ${parts.join(' and ')} across your uploaded Equipment or Task Matrix that do not match the Master List.
+                        </p>
+                    </div>
+                </div>
+                <button onclick="openMasterTypesModal()" class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold shadow-sm shrink-0">
+                    <i class="fa-solid fa-wrench mr-1.5"></i>Review &amp; Fix (${totalCount})
+                </button>
+            </div>
+        `;
+    }
+
+    async function saveMasterListsToFirebase(nextEqList, nextVisitList) {
+        const cleanEq = getUniqueOptionsList([nextEqList]);
+        const cleanVisit = getUniqueOptionsList([nextVisitList]);
+        await db.collection('settings').doc('masterLists').set({
+            equipmentTypes: cleanEq,
+            visitTypes: cleanVisit,
+            updatedAt: new Date().toISOString()
+        }, { merge: true });
+    }
+
+    async function commitDocUpdatesInChunks(updates) {
+        for (let i = 0; i < updates.length; i += 400) {
+            const batch = db.batch();
+            updates.slice(i, i + 400).forEach(({ ref, data }) => {
+                batch.set(ref, data, { merge: true });
+            });
+            await batch.commit();
+        }
+    }
+
+    async function bulkReplaceEquipmentType(oldType, newType) {
+        const oldNorm = normalizeType(oldType);
+        const now = new Date().toISOString();
+        const updates = [];
+
+        equipmentList.forEach(e => {
+            if (normalizeType(e.Equipment_Type) === oldNorm) {
+                updates.push({
+                    ref: db.collection('equipment').doc(e.id),
+                    data: { Equipment_Type: newType, updatedAt: now }
+                });
+            }
+        });
+
+        tasks.forEach(t => {
+            const current = splitSemicolonList(t.Equipment_Types || t.Equipment_Type);
+            if (!current.some(v => normalizeType(v) === oldNorm)) return;
+            const replaced = current.map(v => normalizeType(v) === oldNorm ? newType : v);
+            const deduped = [];
+            const seen = new Set();
+            replaced.forEach(v => {
+                const n = normalizeType(v);
+                if (!seen.has(n)) { seen.add(n); deduped.push(v); }
+            });
+            const joined = deduped.join('; ');
+            updates.push({
+                ref: db.collection('tasks').doc(t.id),
+                data: {
+                    Equipment_Types: joined,
+                    Equipment_Type: joined,
+                    equipmentTypesList: deduped,
+                    updatedAt: now
+                }
+            });
+        });
+
+        if (updates.length > 0) await commitDocUpdatesInChunks(updates);
+        return updates.length;
+    }
+
+    async function bulkReplaceVisitType(oldType, newType) {
+        const oldNorm = normalizeType(oldType);
+        const now = new Date().toISOString();
+        const updates = [];
+
+        tasks.forEach(t => {
+            const current = splitSemicolonList(t.Visit_Types || t.Visit_Type);
+            if (!current.some(v => normalizeType(v) === oldNorm)) return;
+            const replaced = current.map(v => normalizeType(v) === oldNorm ? newType : v);
+            const deduped = [];
+            const seen = new Set();
+            replaced.forEach(v => {
+                const n = normalizeType(v);
+                if (!seen.has(n)) { seen.add(n); deduped.push(v); }
+            });
+            const joined = deduped.join('; ');
+            updates.push({
+                ref: db.collection('tasks').doc(t.id),
+                data: {
+                    Visit_Types: joined,
+                    Visit_Type: joined,
+                    visitTypesList: deduped,
+                    updatedAt: now
+                }
+            });
+        });
+
+        if (updates.length > 0) await commitDocUpdatesInChunks(updates);
+        return updates.length;
+    }
+
+    function openMasterTypesModal() {
+        const footer = `<button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold">Done</button>`;
+        openModal('Manage Master Equipment & Visit Types', '<div id="master-types-modal-root"></div>', footer, 'max-w-3xl');
+        renderMasterTypesModalBody();
+    }
+
+    function renderMasterTypesModalBody() {
+        const root = document.getElementById('master-types-modal-root');
+        if (!root) return;
+
+        const { eqMismatches, visitMismatches, totalCount } = getTypeMismatches();
+
+        const eqUsageCounts = (typeVal) => {
+            const norm = normalizeType(typeVal);
+            const eqCount = equipmentList.filter(e => normalizeType(e.Equipment_Type) === norm).length;
+            const taskCount = tasks.filter(t => splitSemicolonList(t.Equipment_Types || t.Equipment_Type).some(v => normalizeType(v) === norm)).length;
+            return { eqCount, taskCount };
+        };
+
+        const visitUsageCount = (typeVal) => {
+            const norm = normalizeType(typeVal);
+            return tasks.filter(t => splitSemicolonList(t.Visit_Types || t.Visit_Type).some(v => normalizeType(v) === norm)).length;
+        };
+
+        root.innerHTML = `
+            <div class="space-y-5 text-xs">
+                ${totalCount > 0 ? `
+                    <div class="p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-3">
+                        <div class="flex items-center gap-2 font-extrabold text-amber-950">
+                            <i class="fa-solid fa-triangle-exclamation text-amber-600"></i>
+                            <span>Flagged Mismatches (${totalCount})</span>
+                        </div>
+                        <p class="text-[11px] text-amber-900">
+                            These types exist on uploaded Equipment or Tasks but do not match your Master Lists. Map each one to a Master Type to bulk-update all records, or add it to the Master List.
+                        </p>
+
+                        ${eqMismatches.length > 0 ? `
+                            <div class="space-y-2">
+                                <div class="text-[10px] font-extrabold uppercase tracking-wider text-amber-800">Unrecognized Equipment Types</div>
+                                ${eqMismatches.map((m, idx) => `
+                                    <div class="p-2.5 rounded-xl bg-white border border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                                        <div>
+                                            <span class="font-extrabold text-slate-900">${esc(m.raw)}</span>
+                                            <span class="ml-2 text-[10px] font-semibold text-slate-500">${m.eqCount} unit${m.eqCount === 1 ? '' : 's'} • ${m.taskCount} task${m.taskCount === 1 ? '' : 's'}</span>
+                                        </div>
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                            <select id="map-eq-sel-${idx}" class="rounded-lg border border-slate-300 px-2 py-1.5 bg-white text-[11px] font-semibold">
+                                                <option value="">Map to Master Type...</option>
+                                                ${masterEquipmentTypes.map(mt => `<option value="${esc(mt)}">${esc(mt)}</option>`).join('')}
+                                            </select>
+                                            <button type="button" onclick="resolveTypeMismatch('equipment', '${encodeURIComponent(m.raw)}', 'map-eq-sel-${idx}')" class="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px]">Update All</button>
+                                            <button type="button" onclick="addMasterTypeDirect('equipment', '${encodeURIComponent(m.raw)}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]">+ Add to Master</button>
+                                        </div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : ''}
+
+                        ${visitMismatches.length > 0 ? `
+                            <div class="space-y-2">
+                                <div class="text-[10px] font-extrabold uppercase tracking-wider text-amber-800">Unrecognized Visit Types</div>
+                                ${visitMismatches.map((m, idx) => `
+                                    <div class="p-2.5 rounded-xl bg-white border border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                                        <div>
+                                            <span class="font-extrabold text-slate-900">${esc(m.raw)}</span>
+                                            <span class="ml-2 text-[10px] font-semibold text-slate-500">${m.taskCount} task${m.taskCount === 1 ? '' : 's'}</span>
+                                        </div>
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                            <select id="map-vt-sel-${idx}" class="rounded-lg border border-slate-300 px-2 py-1.5 bg-white text-[11px] font-semibold">
+                                                <option value="">Map to Master Visit...</option>
+                                                ${masterVisitTypes.map(mt => `<option value="${esc(mt)}">${esc(mt)}</option>`).join('')}
+                                            </select>
+                                            <button type="button" onclick="resolveTypeMismatch('visit', '${encodeURIComponent(m.raw)}', 'map-vt-sel-${idx}')" class="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px]">Update All</button>
+                                            <button type="button" onclick="addMasterTypeDirect('visit', '${encodeURIComponent(m.raw)}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]">+ Add to Master</button>
+                                        </div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : ''}
+                    </div>
+                ` : ''}
+
+                <!-- Master Equipment Types -->
+                <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h4 class="font-extrabold text-slate-900 uppercase tracking-wider text-[11px]">Master Equipment Types (${masterEquipmentTypes.length})</h4>
+                            <p class="text-[11px] text-slate-500">Controls the Task Matrix checkboxes and flags unrecognized types on Equipment &amp; Task uploads.</p>
+                        </div>
+                        ${masterEquipmentTypes.length === 0 ? `
+                            <button type="button" onclick="seedMasterList('equipment')" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px]">
+                                <i class="fa-solid fa-wand-magic-sparkles mr-1"></i>Import Current Types
+                            </button>
+                        ` : ''}
+                    </div>
+
+                    <div class="flex gap-2">
+                        <input id="master-eq-new" type="text" placeholder="Add new master equipment type (e.g., Rooftop Unit)..." class="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2">
+                        <button type="button" onclick="addMasterTypeFromInput('equipment', 'master-eq-new')" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold">Add</button>
+                    </div>
+
+                    ${masterEquipmentTypes.length === 0 ? `
+                        <div class="p-3 rounded-lg bg-white border border-dashed border-slate-300 text-center text-slate-500 text-[11px]">
+                            No Master Equipment Types saved yet. Click <strong>Import Current Types</strong> to seed from your existing units &amp; tasks, or add them above.
+                        </div>
+                    ` : `
+                        <div class="max-h-56 overflow-y-auto divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
+                            ${masterEquipmentTypes.map(eq => {
+                                const { eqCount, taskCount } = eqUsageCounts(eq);
+                                const enc = encodeURIComponent(eq);
+                                return `
+                                    <div class="px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50">
+                                        <div>
+                                            <span class="font-bold text-slate-900">${esc(eq)}</span>
+                                            <span class="ml-2 text-[10px] text-slate-500">${eqCount} unit${eqCount === 1 ? '' : 's'} • ${taskCount} task${taskCount === 1 ? '' : 's'}</span>
+                                        </div>
+                                        <div class="flex items-center gap-3 shrink-0">
+                                            <button type="button" onclick="renameMasterType('equipment', '${enc}')" class="text-blue-600 hover:underline font-bold text-[11px]">Rename</button>
+                                            <button type="button" onclick="removeMasterType('equipment', '${enc}')" class="text-rose-600 hover:underline font-bold text-[11px]">Remove</button>
+                                        </div>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                    `}
+                </div>
+
+                <!-- Master Visit Types -->
+                <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h4 class="font-extrabold text-slate-900 uppercase tracking-wider text-[11px]">Master Visit Types (${masterVisitTypes.length})</h4>
+                            <p class="text-[11px] text-slate-500">Controls Visit Type checkboxes and flags unrecognized visit types on Task Matrix uploads.</p>
+                        </div>
+                        ${masterVisitTypes.length === 0 ? `
+                            <button type="button" onclick="seedMasterList('visit')" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px]">
+                                <i class="fa-solid fa-wand-magic-sparkles mr-1"></i>Import Current Visits
+                            </button>
+                        ` : ''}
+                    </div>
+
+                    <div class="flex gap-2">
+                        <input id="master-vt-new" type="text" placeholder="Add new master visit type (e.g., Cooling, Heating, Annual)..." class="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2">
+                        <button type="button" onclick="addMasterTypeFromInput('visit', 'master-vt-new')" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold">Add</button>
+                    </div>
+
+                    ${masterVisitTypes.length === 0 ? `
+                        <div class="p-3 rounded-lg bg-white border border-dashed border-slate-300 text-center text-slate-500 text-[11px]">
+                            No Master Visit Types saved yet. Click <strong>Import Current Visits</strong> to seed from your existing tasks &amp; defaults, or add them above.
+                        </div>
+                    ` : `
+                        <div class="max-h-48 overflow-y-auto divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
+                            ${masterVisitTypes.map(vt => {
+                                const taskCount = visitUsageCount(vt);
+                                const enc = encodeURIComponent(vt);
+                                return `
+                                    <div class="px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50">
+                                        <div>
+                                            <span class="font-bold text-slate-900">${esc(vt)}</span>
+                                            <span class="ml-2 text-[10px] text-slate-500">${taskCount} task${taskCount === 1 ? '' : 's'}</span>
+                                        </div>
+                                        <div class="flex items-center gap-3 shrink-0">
+                                            <button type="button" onclick="renameMasterType('visit', '${enc}')" class="text-blue-600 hover:underline font-bold text-[11px]">Rename</button>
+                                            <button type="button" onclick="removeMasterType('visit', '${enc}')" class="text-rose-600 hover:underline font-bold text-[11px]">Remove</button>
+                                        </div>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                    `}
+                </div>
+            </div>
+        `;
+    }
+
+    async function seedMasterList(kind) {
+        try {
+            if (kind === 'equipment') {
+                const seeded = getUniqueOptionsList([
+                    equipmentTypesFromDb,
+                    tasks.flatMap(x => splitSemicolonList(x.Equipment_Types || x.Equipment_Type))
+                ]);
+                if (!seeded.length) return showToast('No existing equipment types found to import.', 'warning');
+                await saveMasterListsToFirebase(seeded, masterVisitTypes);
+                showToast(`Imported ${seeded.length} Equipment Type(s) into the Master List.`, 'success');
+            } else {
+                const seeded = getUniqueOptionsList([
+                    DEFAULT_VISIT_TYPES,
+                    tasks.flatMap(x => splitSemicolonList(x.Visit_Types || x.Visit_Type))
+                ]);
+                await saveMasterListsToFirebase(masterEquipmentTypes, seeded);
+                showToast(`Imported ${seeded.length} Visit Type(s) into the Master List.`, 'success');
+            }
+        } catch (err) {
+            showToast(err.message || 'Failed to seed master list.', 'error');
+        }
+    }
+
+    async function addMasterTypeFromInput(kind, inputId) {
+        const input = document.getElementById(inputId);
+        const val = String(input?.value || '').trim();
+        if (!val || normalizeType(val) === 'all') {
+            return showToast('Enter a valid type name (other than ALL).', 'warning');
+        }
+        await addMasterTypeDirect(kind, encodeURIComponent(val));
+        if (input) input.value = '';
+    }
+
+    async function addMasterTypeDirect(kind, encodedVal) {
+        const val = decodeURIComponent(encodedVal).trim();
+        if (!val || normalizeType(val) === 'all') return;
+        try {
+            if (kind === 'equipment') {
+                if (masterEquipmentTypes.some(x => normalizeType(x) === normalizeType(val))) {
+                    return showToast(`"${val}" is already in Master Equipment Types.`, 'info');
+                }
+                await saveMasterListsToFirebase([...masterEquipmentTypes, val], masterVisitTypes);
+            } else {
+                if (masterVisitTypes.some(x => normalizeType(x) === normalizeType(val))) {
+                    return showToast(`"${val}" is already in Master Visit Types.`, 'info');
+                }
+                await saveMasterListsToFirebase(masterEquipmentTypes, [...masterVisitTypes, val]);
+            }
+            showToast(`Added "${val}" to Master List.`, 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to add type.', 'error');
+        }
+    }
+
+    async function renameMasterType(kind, encodedOld) {
+        const oldVal = decodeURIComponent(encodedOld);
+        const nextVal = prompt(`Rename "${oldVal}" to (this will also update all matching units and tasks):`, oldVal);
+        if (!nextVal) return;
+        const cleanNext = nextVal.trim();
+        if (!cleanNext || cleanNext === oldVal || normalizeType(cleanNext) === 'all') return;
+
+        try {
+            if (kind === 'equipment') {
+                const updatedList = masterEquipmentTypes.map(v => normalizeType(v) === normalizeType(oldVal) ? cleanNext : v);
+                await saveMasterListsToFirebase(updatedList, masterVisitTypes);
+                const count = await bulkReplaceEquipmentType(oldVal, cleanNext);
+                showToast(`Renamed "${oldVal}" to "${cleanNext}" and updated ${count} record(s).`, 'success');
+            } else {
+                const updatedList = masterVisitTypes.map(v => normalizeType(v) === normalizeType(oldVal) ? cleanNext : v);
+                await saveMasterListsToFirebase(masterEquipmentTypes, updatedList);
+                const count = await bulkReplaceVisitType(oldVal, cleanNext);
+                showToast(`Renamed "${oldVal}" to "${cleanNext}" and updated ${count} task(s).`, 'success');
+            }
+        } catch (err) {
+            showToast(err.message || 'Rename failed.', 'error');
+        }
+    }
+
+    async function removeMasterType(kind, encodedVal) {
+        const val = decodeURIComponent(encodedVal);
+        if (!confirm(`Remove "${val}" from the Master List? Any existing units or tasks using "${val}" will be flagged as mismatched so you can remap them.`)) return;
+        try {
+            if (kind === 'equipment') {
+                const next = masterEquipmentTypes.filter(v => normalizeType(v) !== normalizeType(val));
+                await saveMasterListsToFirebase(next, masterVisitTypes);
+            } else {
+                const next = masterVisitTypes.filter(v => normalizeType(v) !== normalizeType(val));
+                await saveMasterListsToFirebase(masterEquipmentTypes, next);
+            }
+            showToast(`Removed "${val}" from Master List.`, 'info');
+        } catch (err) {
+            showToast(err.message || 'Failed to remove type.', 'error');
+        }
+    }
+
+    async function resolveTypeMismatch(kind, encodedBad, selectId) {
+        const badVal = decodeURIComponent(encodedBad);
+        const targetVal = document.getElementById(selectId)?.value || '';
+        if (!targetVal) return showToast('Select a Master Type to map to first.', 'warning');
+
+        try {
+            const count = kind === 'equipment'
+                ? await bulkReplaceEquipmentType(badVal, targetVal)
+                : await bulkReplaceVisitType(badVal, targetVal);
+            showToast(`Updated "${badVal}" → "${targetVal}" across ${count} record(s).`, 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to update records.', 'error');
+        }
+    }
+
     function openTaskModal(taskId = null) {
         const t = taskId ? tasks.find(x => x.id === taskId) : null;
         const curResp = splitSemicolonList(t?.Response_Options).join(';');
@@ -831,21 +1378,25 @@
         const selectedEqNorm = new Set(selectedEqs.map(normalizeType));
         const eqIsAll = selectedEqNorm.has('all');
 
-        const allEqOptions = getUniqueOptionsList([
-            equipmentTypesFromDb,
-            tasks.flatMap(x => splitSemicolonList(x.Equipment_Types || x.Equipment_Type)),
-            selectedEqs
-        ]);
+        const allEqOptions = masterEquipmentTypes.length > 0
+            ? getUniqueOptionsList([masterEquipmentTypes, selectedEqs])
+            : getUniqueOptionsList([
+                equipmentTypesFromDb,
+                tasks.flatMap(x => splitSemicolonList(x.Equipment_Types || x.Equipment_Type)),
+                selectedEqs
+            ]);
 
         const selectedVisits = splitSemicolonList(t?.Visit_Types || t?.Visit_Type || (t ? '' : 'ALL'));
         const selectedVisitNorm = new Set(selectedVisits.map(normalizeType));
         const visitIsAll = selectedVisitNorm.has('all');
 
-        const allVisitOptions = getUniqueOptionsList([
-            DEFAULT_VISIT_TYPES,
-            tasks.flatMap(x => splitSemicolonList(x.Visit_Types || x.Visit_Type)),
-            selectedVisits
-        ]);
+        const allVisitOptions = masterVisitTypes.length > 0
+            ? getUniqueOptionsList([masterVisitTypes, selectedVisits])
+            : getUniqueOptionsList([
+                DEFAULT_VISIT_TYPES,
+                tasks.flatMap(x => splitSemicolonList(x.Visit_Types || x.Visit_Type)),
+                selectedVisits
+            ]);
 
         const rawNotes = String(t?.Require_Notes_On || '').trim();
         const initialNotes = !t

@@ -494,8 +494,7 @@
                 hasOilTag(rawDesc);
             const cleanDesc = hasOilTag(rawDesc) ? stripOilTag(rawDesc) : rawDesc;
             const sortOrder = parseInt(t.Sort_Order ?? t.Task_Order, 10) || 10;
-            const combustionAlways = isCombustionTask(cleanDesc, mode);
-            const reqPhotoAlways = combustionAlways || String(t.Requires_Photo_Always || '').toLowerCase() === 'yes' ? 'Yes' : 'No';
+            const reqPhotoAlways = String(t.Requires_Photo_Always || '').toLowerCase() === 'yes' ? 'Yes' : 'No';
             const reqPhotoFail = reqPhotoAlways === 'Yes' || String(t.Requires_Photo_On_Fail || '').toLowerCase() === 'yes' ? 'Yes' : 'No';
             const responseOpts = String(t.Response_Options || '').trim();
             const requireNotesOn = String(t.Require_Notes_On || '').trim();

@@ -649,3 +649,67 @@ async function initPage(config) {
 
     renderPinLoginScreen(start);
 }
+/* =====================================================================
+   GLOBAL SCROLL-TO-TOP (ALL PAGES & MODALS)
+   ===================================================================== */
+(function () {
+    if ('scrollRestoration' in history) {
+        history.scrollRestoration = 'manual';
+    }
+
+    function scrollPageToTop() {
+        window.scrollTo(0, 0);
+        if (document.documentElement) document.documentElement.scrollTop = 0;
+        if (document.body) document.body.scrollTop = 0;
+        document.querySelectorAll('main, #main-content, #app-shell').forEach(el => {
+            if (el && el.scrollTop) el.scrollTop = 0;
+        });
+    }
+
+    function scrollModalToTop() {
+        const backdrop = document.getElementById('modal-backdrop');
+        const body = document.getElementById('modal-body');
+        if (backdrop) {
+            backdrop.scrollTop = 0;
+            backdrop.querySelectorAll('*').forEach(el => {
+                if (el.scrollTop) el.scrollTop = 0;
+            });
+        }
+        if (body) body.scrollTop = 0;
+    }
+
+    window.scrollPageToTop = scrollPageToTop;
+    window.scrollModalToTop = scrollModalToTop;
+
+    scrollPageToTop();
+    window.addEventListener('DOMContentLoaded', scrollPageToTop);
+    window.addEventListener('load', () => requestAnimationFrame(scrollPageToTop));
+    window.addEventListener('pageshow', () => requestAnimationFrame(scrollPageToTop));
+    window.addEventListener('hashchange', () => requestAnimationFrame(scrollPageToTop));
+
+    if (typeof window.openModal === 'function') {
+        const _origOpenModal = window.openModal;
+        window.openModal = function (...args) {
+            const res = _origOpenModal.apply(this, args);
+            scrollModalToTop();
+            requestAnimationFrame(scrollModalToTop);
+            return res;
+        };
+    }
+
+    if (typeof window.initPage === 'function') {
+        const _origInitPage = window.initPage;
+        window.initPage = function (opts = {}) {
+            const origOnReady = opts.onReady;
+            return _origInitPage.call(this, {
+                ...opts,
+                onReady: (...readyArgs) => {
+                    scrollPageToTop();
+                    const out = typeof origOnReady === 'function' ? origOnReady(...readyArgs) : undefined;
+                    requestAnimationFrame(scrollPageToTop);
+                    return out;
+                }
+            });
+        };
+    }
+})();

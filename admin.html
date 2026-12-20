@@ -21,6 +21,7 @@
     let users = [];
     let sitesCount = 0;
     let equipmentCount = 0;
+    let equipmentTypesFromDb = [];
 
     let activeTab = getHashTab();
     let taskSearch = '';
@@ -97,6 +98,9 @@
 
         db.collection('equipment').onSnapshot((snap) => {
             equipmentCount = snap.size;
+            equipmentTypesFromDb = Array.from(new Set(
+                snap.docs.map(d => String(d.data()?.Equipment_Type || '').trim()).filter(Boolean)
+            )).sort();
             if (activeTab === 'import') renderAdminPage();
         });
     }
@@ -703,6 +707,119 @@
         `;
     }
 
+    const DEFAULT_VISIT_TYPES = ['Cooling', 'Heating', 'Annual', 'Semi-Annual', 'Quarterly', 'Monthly'];
+
+    function getUniqueOptionsList(lists) {
+        const seen = new Map();
+        lists.flat().forEach(raw => {
+            const val = String(raw || '').trim();
+            if (!val) return;
+            const norm = normalizeType(val);
+            if (norm === 'all') return;
+            if (!seen.has(norm)) seen.set(norm, val);
+        });
+        return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+    }
+
+    function toggleAllCheckboxGroup(groupClass, allCheckbox) {
+        if (!allCheckbox.checked) return;
+        document.querySelectorAll(`.${groupClass}`).forEach(cb => { cb.checked = false; });
+    }
+
+    function onChildCheckboxChange(allCheckboxId, childCb) {
+        if (!childCb.checked) return;
+        const allEl = document.getElementById(allCheckboxId);
+        if (allEl) allEl.checked = false;
+    }
+
+    function addCustomCheckboxOption(containerId, groupClass, allCheckboxId, inputId) {
+        const input = document.getElementById(inputId);
+        const container = document.getElementById(containerId);
+        if (!input || !container) return;
+        const val = input.value.trim();
+        if (!val || normalizeType(val) === 'all') {
+            input.value = '';
+            return;
+        }
+        const existing = Array.from(container.querySelectorAll(`.${groupClass}`))
+            .find(cb => normalizeType(cb.value) === normalizeType(val));
+        if (existing) {
+            existing.checked = true;
+            onChildCheckboxChange(allCheckboxId, existing);
+            input.value = '';
+            return;
+        }
+        const label = document.createElement('label');
+        label.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 cursor-pointer text-[11px] font-semibold text-slate-800';
+        label.innerHTML = `<input type="checkbox" class="${groupClass} rounded text-red-600" value="${esc(val)}" checked onchange="onChildCheckboxChange('${allCheckboxId}', this)"><span>${esc(val)}</span>`;
+        container.appendChild(label);
+        const allEl = document.getElementById(allCheckboxId);
+        if (allEl) allEl.checked = false;
+        input.value = '';
+    }
+
+    function onTaskModalModeOrDescChange() {
+        const mode = document.getElementById('tm-mode')?.value || 'Standard';
+        const desc = document.getElementById('tm-desc')?.value || '';
+        const readLbl = document.getElementById('tm-read-lbl')?.value || '';
+        const readUnit = document.getElementById('tm-read-unit')?.value || '';
+        const readWrap = document.getElementById('tm-reading-wrap');
+        if (readWrap) {
+            const showReading = mode === 'Individual_Reading' || Boolean(readLbl.trim() || readUnit.trim());
+            readWrap.classList.toggle('hidden', !showReading);
+        }
+
+        const comb = isCombustionTask(desc, mode);
+        const alwaysCb = document.getElementById('tm-photo-always');
+        const failCb = document.getElementById('tm-photo-fail');
+        const combNote = document.getElementById('tm-comb-lock-note');
+        if (alwaysCb) {
+            if (comb) {
+                alwaysCb.checked = true;
+                alwaysCb.disabled = true;
+                if (failCb) failCb.checked = true;
+            } else {
+                alwaysCb.disabled = false;
+            }
+        }
+        if (combNote) combNote.classList.toggle('hidden', !comb);
+    }
+
+    function renderResponseRuleCheckboxes(selectedNotesList = null, selectedFailsList = null) {
+        const respVal = document.getElementById('tm-response-opts')?.value || '';
+        const options = splitSemicolonList(respVal || 'Pass;Fail;N/A');
+
+        const currentNotes = selectedNotesList !== null
+            ? selectedNotesList
+            : Array.from(document.querySelectorAll('.tm-notes-cb:checked')).map(cb => cb.value);
+        const currentFails = selectedFailsList !== null
+            ? selectedFailsList
+            : Array.from(document.querySelectorAll('.tm-fail-cb:checked')).map(cb => cb.value);
+
+        const notesNorm = new Set(currentNotes.map(normalizeType));
+        const failsNorm = new Set(currentFails.map(normalizeType));
+
+        const notesContainer = document.getElementById('tm-notes-cb-list');
+        if (notesContainer) {
+            notesContainer.innerHTML = options.map(opt => `
+                <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-white hover:bg-amber-50 cursor-pointer text-[11px] font-bold text-slate-800">
+                    <input type="checkbox" class="tm-notes-cb rounded text-amber-600" value="${esc(opt)}" ${notesNorm.has(normalizeType(opt)) ? 'checked' : ''}>
+                    <span>${esc(opt)}</span>
+                </label>
+            `).join('');
+        }
+
+        const failsContainer = document.getElementById('tm-fail-cb-list');
+        if (failsContainer) {
+            failsContainer.innerHTML = options.map(opt => `
+                <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 cursor-pointer text-[11px] font-bold text-slate-800">
+                    <input type="checkbox" class="tm-fail-cb rounded text-rose-600" value="${esc(opt)}" ${failsNorm.has(normalizeType(opt)) ? 'checked' : ''}>
+                    <span>${esc(opt)}</span>
+                </label>
+            `).join('');
+        }
+    }
+
     function openTaskModal(taskId = null) {
         const t = taskId ? tasks.find(x => x.id === taskId) : null;
         const curResp = splitSemicolonList(t?.Response_Options).join(';');
@@ -710,75 +827,161 @@
         const isComb = isCombustionTask(t?.Task_Description, curMode);
         const alwaysPhoto = isComb || String(t?.Requires_Photo_Always || '').toLowerCase() === 'yes';
 
+        const selectedEqs = splitSemicolonList(t?.Equipment_Types || t?.Equipment_Type);
+        const selectedEqNorm = new Set(selectedEqs.map(normalizeType));
+        const eqIsAll = selectedEqNorm.has('all');
+
+        const allEqOptions = getUniqueOptionsList([
+            equipmentTypesFromDb,
+            tasks.flatMap(x => splitSemicolonList(x.Equipment_Types || x.Equipment_Type)),
+            selectedEqs
+        ]);
+
+        const selectedVisits = splitSemicolonList(t?.Visit_Types || t?.Visit_Type || (t ? '' : 'ALL'));
+        const selectedVisitNorm = new Set(selectedVisits.map(normalizeType));
+        const visitIsAll = selectedVisitNorm.has('all');
+
+        const allVisitOptions = getUniqueOptionsList([
+            DEFAULT_VISIT_TYPES,
+            tasks.flatMap(x => splitSemicolonList(x.Visit_Types || x.Visit_Type)),
+            selectedVisits
+        ]);
+
+        const rawNotes = String(t?.Require_Notes_On || '').trim();
+        const initialNotes = !t
+            ? ['Fail']
+            : (normalizeType(rawNotes) === 'none' ? [] : (rawNotes ? splitSemicolonList(rawNotes) : ['Fail']));
+
+        const rawFails = String(t?.Trigger_Fail_On || '').trim();
+        const initialFails = !t
+            ? ['Fail']
+            : (normalizeType(rawFails) === 'none' ? [] : (rawFails ? splitSemicolonList(rawFails) : ['Fail']));
+
+        const showReading = curMode === 'Individual_Reading' || Boolean(t?.Reading_Label || t?.Reading_Unit);
+
         const body = `
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div class="sm:col-span-2">
+            <div class="space-y-4 text-xs">
+                <div>
                     <label class="block font-bold text-slate-700 mb-1">Task Description *</label>
-                    <textarea id="tm-desc" rows="2" placeholder="e.g., Check & replace air filters" class="w-full rounded-xl border border-slate-300 p-2.5">${esc(t?.Task_Description || '')}</textarea>
+                    <textarea id="tm-desc" rows="2" oninput="onTaskModalModeOrDescChange()" placeholder="e.g., Check & replace air filters" class="w-full rounded-xl border border-slate-300 p-2.5">${esc(t?.Task_Description || '')}</textarea>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Equipment Types * <span class="font-normal text-slate-400">(use ; or ALL)</span></label>
-                    <input id="tm-eq-type" type="text" value="${esc(t?.Equipment_Types || t?.Equipment_Type || '')}" placeholder="e.g., RTU; AHU; Boiler or ALL" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-extrabold text-slate-800 uppercase tracking-wider text-[11px]">Equipment Types *</span>
+                        <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold cursor-pointer">
+                            <input id="tm-eq-all" type="checkbox" ${eqIsAll ? 'checked' : ''} onchange="toggleAllCheckboxGroup('tm-eq-cb', this)" class="rounded text-red-500">
+                            <span>ALL Equipment</span>
+                        </label>
+                    </div>
+                    <div id="tm-eq-cb-list" class="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pt-0.5">
+                        ${allEqOptions.map(eq => `
+                            <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 cursor-pointer text-[11px] font-semibold text-slate-800">
+                                <input type="checkbox" class="tm-eq-cb rounded text-red-600" value="${esc(eq)}" ${!eqIsAll && selectedEqNorm.has(normalizeType(eq)) ? 'checked' : ''} onchange="onChildCheckboxChange('tm-eq-all', this)">
+                                <span>${esc(eq)}</span>
+                            </label>
+                        `).join('')}
+                    </div>
+                    <div class="flex gap-1.5 pt-1">
+                        <input id="tm-eq-custom" type="text" placeholder="Add another equipment type..." class="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px]">
+                        <button type="button" onclick="addCustomCheckboxOption('tm-eq-cb-list', 'tm-eq-cb', 'tm-eq-all', 'tm-eq-custom')" class="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[11px]">+ Add</button>
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Visit Types * <span class="font-normal text-slate-400">(use ; or ALL)</span></label>
-                    <input id="tm-visit-type" type="text" value="${esc(t?.Visit_Types || t?.Visit_Type || 'ALL')}" placeholder="e.g., Cooling; Heating or ALL" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-extrabold text-slate-800 uppercase tracking-wider text-[11px]">Visit Types *</span>
+                        <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold cursor-pointer">
+                            <input id="tm-visit-all" type="checkbox" ${visitIsAll ? 'checked' : ''} onchange="toggleAllCheckboxGroup('tm-visit-cb', this)" class="rounded text-red-500">
+                            <span>ALL Visits</span>
+                        </label>
+                    </div>
+                    <div id="tm-visit-cb-list" class="flex flex-wrap gap-1.5 pt-0.5">
+                        ${allVisitOptions.map(vt => `
+                            <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 cursor-pointer text-[11px] font-semibold text-slate-800">
+                                <input type="checkbox" class="tm-visit-cb rounded text-red-600" value="${esc(vt)}" ${!visitIsAll && selectedVisitNorm.has(normalizeType(vt)) ? 'checked' : ''} onchange="onChildCheckboxChange('tm-visit-all', this)">
+                                <span>${esc(vt)}</span>
+                            </label>
+                        `).join('')}
+                    </div>
+                    <div class="flex gap-1.5 pt-1">
+                        <input id="tm-visit-custom" type="text" placeholder="Add another visit type..." class="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px]">
+                        <button type="button" onclick="addCustomCheckboxOption('tm-visit-cb-list', 'tm-visit-cb', 'tm-visit-all', 'tm-visit-custom')" class="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[11px]">+ Add</button>
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Sort Order</label>
-                    <input id="tm-order" type="number" value="${esc(t?.Sort_Order ?? t?.Task_Order ?? 10)}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Sort Order</label>
+                        <input id="tm-order" type="number" value="${esc(t?.Sort_Order ?? t?.Task_Order ?? 10)}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Task Group Mode</label>
+                        <select id="tm-mode" onchange="onTaskModalModeOrDescChange()" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
+                            <option value="Standard" ${curMode === 'Standard' ? 'selected' : ''}>Standard (Own Card)</option>
+                            <option value="Grouped" ${curMode === 'Grouped' ? 'selected' : ''}>Grouped (Combine Matching Sort Order)</option>
+                            <option value="Individual_Reading" ${curMode === 'Individual_Reading' ? 'selected' : ''}>Individual_Reading</option>
+                            <option value="Combustion_Analysis" ${curMode === 'Combustion_Analysis' ? 'selected' : ''}>Combustion_Analysis</option>
+                            ${curMode === 'Combined_Checkbox' ? `<option value="Combined_Checkbox" selected>Combined_Checkbox (Legacy)</option>` : ''}
+                            ${curMode === 'Individual_Checkbox' ? `<option value="Individual_Checkbox" selected>Individual_Checkbox (Legacy)</option>` : ''}
+                        </select>
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Task Group Mode</label>
-                    <select id="tm-mode" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
-                        <option value="Standard" ${curMode === 'Standard' ? 'selected' : ''}>Standard (Own Card)</option>
-                        <option value="Grouped" ${curMode === 'Grouped' ? 'selected' : ''}>Grouped (Combine Matching Sort Order)</option>
-                        <option value="Individual_Reading" ${curMode === 'Individual_Reading' ? 'selected' : ''}>Individual_Reading</option>
-                        <option value="Combustion_Analysis" ${curMode === 'Combustion_Analysis' ? 'selected' : ''}>Combustion_Analysis</option>
-                        ${curMode === 'Combined_Checkbox' ? `<option value="Combined_Checkbox" selected>Combined_Checkbox (Legacy)</option>` : ''}
-                        ${curMode === 'Individual_Checkbox' ? `<option value="Individual_Checkbox" selected>Individual_Checkbox (Legacy)</option>` : ''}
-                    </select>
+
+                <div id="tm-reading-wrap" class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-blue-50/70 border border-blue-200 ${showReading ? '' : 'hidden'}">
+                    <div>
+                        <label class="block font-bold text-blue-900 mb-1">Reading Label</label>
+                        <input id="tm-read-lbl" type="text" value="${esc(t?.Reading_Label || '')}" placeholder="e.g., Nozzle Size/Type/Degree" class="w-full rounded-xl border border-blue-200 bg-white px-3 py-2">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-blue-900 mb-1">Reading Unit</label>
+                        <input id="tm-read-unit" type="text" value="${esc(t?.Reading_Unit || '')}" placeholder="e.g., °F, Amps, in. w.c." class="w-full rounded-xl border border-blue-200 bg-white px-3 py-2">
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Response Options</label>
-                    <select id="tm-response-opts" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
-                        <option value="" ${!curResp ? 'selected' : ''}>Default (Pass;Fail;N/A or Special Card)</option>
-                        ${RESPONSE_OPTION_PRESETS.map(p => `<option value="${esc(p)}" ${curResp === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
-                        ${curResp && !RESPONSE_OPTION_PRESETS.includes(curResp) ? `<option value="${esc(curResp)}" selected>${esc(curResp)}</option>` : ''}
-                    </select>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Response Options</label>
+                        <select id="tm-response-opts" onchange="renderResponseRuleCheckboxes()" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
+                            <option value="" ${!curResp ? 'selected' : ''}>Default (Pass;Fail;N/A or Special Card)</option>
+                            ${RESPONSE_OPTION_PRESETS.map(p => `<option value="${esc(p)}" ${curResp === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+                            ${curResp && !RESPONSE_OPTION_PRESETS.includes(curResp) ? `<option value="${esc(curResp)}" selected>${esc(curResp)}</option>` : ''}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Conditional Rule</label>
+                        <select id="tm-cond-rule" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
+                            <option value="" ${!t?.Conditional_Rule && !t?.isOil ? 'selected' : ''}>None (Always Show)</option>
+                            <option value="Oil" ${t?.isOil || String(t?.Conditional_Rule || '').toLowerCase() === 'oil' ? 'selected' : ''}>Oil (Show Only When Oil Fuel Selected)</option>
+                        </select>
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Conditional Rule</label>
-                    <select id="tm-cond-rule" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
-                        <option value="" ${!t?.Conditional_Rule && !t?.isOil ? 'selected' : ''}>None (Always Show)</option>
-                        <option value="Oil" ${t?.isOil || String(t?.Conditional_Rule || '').toLowerCase() === 'oil' ? 'selected' : ''}>Oil (Show Only When Oil Fuel Selected)</option>
-                    </select>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
+                        <div class="font-extrabold text-amber-950 text-[11px] uppercase tracking-wider">Require Notes On</div>
+                        <div id="tm-notes-cb-list" class="flex flex-wrap gap-1.5"></div>
+                        <div class="text-[10px] text-amber-800">Leave all unchecked if notes are optional.</div>
+                    </div>
+                    <div class="p-3 rounded-xl bg-rose-50/70 border border-rose-200 space-y-2">
+                        <div class="font-extrabold text-rose-950 text-[11px] uppercase tracking-wider">Trigger Fail Queue / Next Steps On</div>
+                        <div id="tm-fail-cb-list" class="flex flex-wrap gap-1.5"></div>
+                        <div class="text-[10px] text-rose-800">Select one or more options, or leave all unchecked for none.</div>
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Require Notes On <span class="font-normal text-slate-400">(use ;)</span></label>
-                    <input id="tm-req-notes" type="text" value="${esc(t?.Require_Notes_On || '')}" placeholder="e.g., Fail or Not Replaced" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Trigger Fail Queue On <span class="font-normal text-slate-400">(use ; or None)</span></label>
-                    <input id="tm-trigger-fail" type="text" value="${esc(t?.Trigger_Fail_On || '')}" placeholder="Blank = Fail only, or None" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Reading Label (Optional)</label>
-                    <input id="tm-read-lbl" type="text" value="${esc(t?.Reading_Label || '')}" placeholder="e.g., Nozzle Size/Type/Degree" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Reading Unit (Optional)</label>
-                    <input id="tm-read-unit" type="text" value="${esc(t?.Reading_Unit || '')}" placeholder="e.g., °F, Amps, in. w.c." class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div class="sm:col-span-2 space-y-2 pt-1">
+
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
                     <label class="flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
                         <input id="tm-photo-fail" type="checkbox" ${alwaysPhoto || String(t?.Requires_Photo_On_Fail || '').toLowerCase() === 'yes' ? 'checked' : ''} class="rounded text-red-600">
-                        <span>Require photo upload when Fail / Trigger option is selected</span>
+                        <span>Require photo upload when a Fail Trigger option is selected</span>
                     </label>
                     <label class="flex items-center gap-2 font-bold text-purple-800 cursor-pointer">
-                        <input id="tm-photo-always" type="checkbox" ${alwaysPhoto ? 'checked' : ''} class="rounded text-purple-600">
-                        <span>Always require photo (automatically enforced on Combustion Efficiency / Combustion tasks)</span>
+                        <input id="tm-photo-always" type="checkbox" ${alwaysPhoto ? 'checked' : ''} ${isComb ? 'disabled' : ''} class="rounded text-purple-600">
+                        <span>Always require photo (even on Pass)</span>
                     </label>
+                    <div id="tm-comb-lock-note" class="${isComb ? '' : 'hidden'} text-[10px] font-bold text-purple-700 pl-6">
+                        <i class="fa-solid fa-lock mr-1"></i>Combustion Efficiency / Combustion tasks always require a photo.
+                    </div>
                 </div>
             </div>
         `;
@@ -787,22 +990,34 @@
             <button onclick="saveTask('${esc(taskId || '')}')" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold">Save Task</button>
         `;
         openModal(t ? 'Edit Master Task' : 'Add Master Task', body, footer, 'max-w-2xl');
+        renderResponseRuleCheckboxes(initialNotes, initialFails);
     }
 
     async function saveTask(taskId) {
-        const eqList = splitSemicolonList(document.getElementById('tm-eq-type').value);
-        const visitList = splitSemicolonList(document.getElementById('tm-visit-type').value);
+        const eqAll = Boolean(document.getElementById('tm-eq-all')?.checked);
+        const eqList = eqAll
+            ? ['ALL']
+            : Array.from(document.querySelectorAll('.tm-eq-cb:checked')).map(cb => cb.value.trim()).filter(Boolean);
+
+        const visitAll = Boolean(document.getElementById('tm-visit-all')?.checked);
+        const visitList = visitAll
+            ? ['ALL']
+            : Array.from(document.querySelectorAll('.tm-visit-cb:checked')).map(cb => cb.value.trim()).filter(Boolean);
+
         const desc = document.getElementById('tm-desc').value.trim();
         const mode = document.getElementById('tm-mode').value;
         const sortOrder = parseInt(document.getElementById('tm-order').value, 10) || 10;
         const condRule = document.getElementById('tm-cond-rule').value.trim();
         const combustionAlways = isCombustionTask(desc, mode);
-        const photoAlways = combustionAlways || document.getElementById('tm-photo-always').checked;
-        const photoOnFail = photoAlways || document.getElementById('tm-photo-fail').checked;
+        const photoAlways = combustionAlways || Boolean(document.getElementById('tm-photo-always')?.checked);
+        const photoOnFail = photoAlways || Boolean(document.getElementById('tm-photo-fail')?.checked);
 
-        if (!eqList.length || !visitList.length || !desc) {
-            return showToast('Equipment Types, Visit Types, and Task Description are required.', 'error');
-        }
+        const reqNotesList = Array.from(document.querySelectorAll('.tm-notes-cb:checked')).map(cb => cb.value.trim()).filter(Boolean);
+        const failTriggerList = Array.from(document.querySelectorAll('.tm-fail-cb:checked')).map(cb => cb.value.trim()).filter(Boolean);
+
+        if (!desc) return showToast('Task Description is required.', 'error');
+        if (!eqList.length) return showToast('Select at least one Equipment Type (or ALL Equipment).', 'error');
+        if (!visitList.length) return showToast('Select at least one Visit Type (or ALL Visits).', 'error');
 
         const data = {
             Sort_Order: sortOrder,
@@ -816,10 +1031,10 @@
             Task_Group_Mode: mode,
             Task_Description: desc,
             Response_Options: document.getElementById('tm-response-opts').value.trim(),
-            Require_Notes_On: splitSemicolonList(document.getElementById('tm-req-notes').value).join(';'),
-            Trigger_Fail_On: splitSemicolonList(document.getElementById('tm-trigger-fail').value).join(';'),
-            Reading_Label: document.getElementById('tm-read-lbl').value.trim(),
-            Reading_Unit: document.getElementById('tm-read-unit').value.trim(),
+            Require_Notes_On: reqNotesList.length ? reqNotesList.join(';') : 'None',
+            Trigger_Fail_On: failTriggerList.length ? failTriggerList.join(';') : 'None',
+            Reading_Label: mode === 'Individual_Reading' ? document.getElementById('tm-read-lbl').value.trim() : '',
+            Reading_Unit: mode === 'Individual_Reading' ? document.getElementById('tm-read-unit').value.trim() : '',
             Requires_Photo_On_Fail: photoOnFail ? 'Yes' : 'No',
             Requires_Photo_Always: photoAlways ? 'Yes' : 'No',
             Conditional_Rule: condRule,

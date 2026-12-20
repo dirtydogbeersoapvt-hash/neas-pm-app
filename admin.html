@@ -166,7 +166,7 @@
                             </div>
                         </div>
                         <p class="text-slate-600 leading-relaxed">
-                            Required columns: <code class="bg-slate-100 px-1 rounded">Customer_Code</code>, <code class="bg-slate-100 px-1 rounded">Site_Code</code> (or <code class="bg-slate-100 px-1 rounded">Site_Key</code>), <code class="bg-slate-100 px-1 rounded">Customer_Name</code>, <code class="bg-slate-100 px-1 rounded">Site_Name</code>. Also imports <code class="bg-slate-100 px-1 rounded">Contract_Start_Date</code> &amp; <code class="bg-slate-100 px-1 rounded">Contract_End_Date</code>.
+                            Required columns: <code class="bg-slate-100 px-1 rounded">Equipment_Types</code>, <code class="bg-slate-100 px-1 rounded">Visit_Types</code>, <code class="bg-slate-100 px-1 rounded">Task_Description</code>. Supports <code class="bg-slate-100 px-1 rounded">;</code>-separated lists, <code class="bg-slate-100 px-1 rounded">ALL</code>, <code class="bg-slate-100 px-1 rounded">Response_Options</code>, <code class="bg-slate-100 px-1 rounded">Require_Notes_On</code>, <code class="bg-slate-100 px-1 rounded">Trigger_Fail_On</code>, and <code class="bg-slate-100 px-1 rounded">Conditional_Rule</code>.
                         </p>
                     </div>
                     <div class="space-y-2">
@@ -426,25 +426,55 @@
                 });
             } else if (target === 'tasks') {
                 rows.forEach((r, idx) => {
-                    const eqType = pickField(r, ['Equipment_Type', 'Unit_Type', 'Type']);
-                    const visitType = pickField(r, ['Visit_Type', 'Inspection_Type', 'Season']) || 'All';
+                    const rawEq = pickField(r, ['Equipment_Types', 'Equipment_Type', 'Unit_Type', 'Type']);
+                    const rawVisit = pickField(r, ['Visit_Types', 'Visit_Type', 'Inspection_Type', 'Season']) || 'ALL';
                     const desc = pickField(r, ['Task_Description', 'Task', 'Description']);
-                    if (!eqType || !desc) return;
+                    if (!rawEq || !desc) return;
 
-                    const orderVal = parseInt(pickField(r, ['Task_Order', 'Order', 'Seq']), 10) || (idx + 1);
-                    const docId = safeDocId(`${eqType}_${visitType}_${orderVal}_${desc.slice(0, 32)}`);
+                    const eqList = splitSemicolonList(rawEq);
+                    const visitList = splitSemicolonList(rawVisit);
+                    const eqTypesStr = eqList.join('; ');
+                    const visitTypesStr = visitList.join('; ') || 'ALL';
+
+                    const orderVal = parseInt(pickField(r, ['Sort_Order', 'Task_Order', 'Order', 'Seq']), 10) || ((idx + 1) * 10);
+                    const groupMode = pickField(r, ['Task_Group_Mode', 'Group_Mode', 'Mode']) || 'Standard';
+                    const responseOpts = splitSemicolonList(pickField(r, ['Response_Options', 'Responses', 'Options'])).join(';');
+                    const requireNotesOn = splitSemicolonList(pickField(r, ['Require_Notes_On', 'Notes_On'])).join(';');
+                    const triggerFailOn = splitSemicolonList(pickField(r, ['Trigger_Fail_On', 'Fail_On'])).join(';');
+                    const conditionalRule = pickField(r, ['Conditional_Rule', 'Condition']);
+                    const isOil = conditionalRule.toLowerCase().includes('oil');
+                    const combustionAlwaysPhoto = isCombustionTask(desc, groupMode);
+                    const photoOnFail = combustionAlwaysPhoto
+                        ? 'Yes'
+                        : (pickField(r, ['Requires_Photo_On_Fail', 'Photo_On_Fail']) || 'No');
+                    const photoAlways = combustionAlwaysPhoto
+                        ? 'Yes'
+                        : (pickField(r, ['Requires_Photo_Always', 'Photo_Always']) || 'No');
+
+                    const docId = safeDocId(`${orderVal}_${desc.slice(0, 40)}_${eqTypesStr.slice(0, 28)}_${idx + 1}`);
                     records.push({
                         docId,
                         data: {
-                            Equipment_Type: eqType,
-                            Visit_Type: visitType,
+                            Sort_Order: orderVal,
                             Task_Order: orderVal,
                             csvOrder: idx + 1,
-                            Task_Group_Mode: pickField(r, ['Task_Group_Mode', 'Group_Mode', 'Mode']) || 'Combined_Checkbox',
+                            Equipment_Types: eqTypesStr,
+                            Equipment_Type: eqTypesStr,
+                            equipmentTypesList: eqList,
+                            Visit_Types: visitTypesStr,
+                            Visit_Type: visitTypesStr,
+                            visitTypesList: visitList.length ? visitList : ['ALL'],
+                            Task_Group_Mode: groupMode,
                             Task_Description: desc,
+                            Response_Options: responseOpts,
+                            Require_Notes_On: requireNotesOn,
+                            Trigger_Fail_On: triggerFailOn,
                             Reading_Label: pickField(r, ['Reading_Label', 'Reading']),
                             Reading_Unit: pickField(r, ['Reading_Unit', 'Unit']),
-                            Requires_Photo_On_Fail: pickField(r, ['Requires_Photo_On_Fail', 'Photo_On_Fail']) || 'No',
+                            Requires_Photo_On_Fail: photoOnFail,
+                            Requires_Photo_Always: photoAlways,
+                            Conditional_Rule: conditionalRule,
+                            isOil,
                             updatedAt: new Date().toISOString()
                         }
                     });
@@ -471,7 +501,18 @@
         const templates = {
             sites: 'Customer_Code,Site_Code,Site_Key,Customer_Name,Site_Name,Site_Address,Primary_Contact_Name,Primary_Contact_Phone,Primary_Contact_Email,Contract_Start_Date,Contract_End_Date,Contract_Status\n1001,01,1001-01,Champlain Medical,Main Clinic,123 Pearl St Burlington VT,Jane Doe,802-555-0100,jane@example.com,2026-01-01,2026-12-31,Active\n',
             equipment: 'Site_Key,Equipment_ID,Equipment_Type,Manufacturer,Model,Serial,Equipment_Location,Area_Served,Filter_1_Qty,Filter_1_Size_Type,Filter_2_Qty,Filter_2_Size_Type,Belt_1_Qty,Belt_1_Size,Belt_2_Qty,Belt_2_Size,Refrigerant_Type,Fuel_Source,Additional_Materials_Required,Equipment_Status\n1001-01,RTU-1,Rooftop Unit,Carrier,48TCED06,1234G56789,Main Roof,East Wing,4,20x25x2 MERV 8,,,1,A48,,,R-410A,Natural Gas,Pan tablets,Active\n',
-            tasks: 'Equipment_Type,Visit_Type,Task_Order,Task_Group_Mode,Task_Description,Reading_Label,Reading_Unit,Requires_Photo_On_Fail\nRooftop Unit,Cooling,1,Combined_Checkbox,Inspect condenser coils and clean debris,,,No\nRooftop Unit,Cooling,2,Individual_Reading,Record supply and return air temperature delta,Delta T,°F,Yes\n'
+            tasks: [
+                'Sort_Order,Task_Description,Equipment_Types,Visit_Types,Task_Group_Mode,Response_Options,Require_Notes_On,Trigger_Fail_On,Reading_Label,Requires_Photo_On_Fail,Conditional_Rule',
+                '10,Indicate type of fuel,RTU; Boiler; Furnace; Unit Heater; MAU,Heating; Annual; Semi-Annual,Standard,,,,,No,',
+                '20,Indicate type of control,ALL,ALL,Standard,,,,,No,',
+                '30,"Inspect cabinet, panels, and latches",RTU; AHU,ALL,Grouped,Pass;Fail;N/A,Fail,Fail,,Yes,',
+                '40,Check & replace air filters,RTU; AHU; Split System; Furnace; MAU,ALL,Standard,Replaced;Not Replaced;N/A,Not Replaced,,,No,',
+                '50,Verify belt condition and tension,RTU; AHU; Exhaust Fan,ALL,Standard,Done;Not Done;N/A;Change,Not Done;Change,Not Done,,No,',
+                '60,Verify operating schedule / setpoints,RTU; AHU; Boiler,ALL,Standard,Change;No Change,Change,,,No,',
+                '80,Combustion Efficiency Test,RTU; Boiler; Furnace; Unit Heater,Heating; Annual,Standard,Pass;Fail;N/A,Fail,Fail,,Yes,',
+                '90,Record nozzle size/type/degree,Boiler; Furnace; Unit Heater,Heating; Annual,Individual_Reading,Replaced;Not Replaced;N/A,Not Replaced,,Nozzle Size/Type/Degree,No,Oil',
+                '100,Record filter and strainer type and size,Boiler; Furnace; Unit Heater,Heating; Annual,Individual_Reading,Replaced;Not Replaced;N/A,Not Replaced,,Filter & Strainer Size,No,Oil'
+            ].join('\n') + '\n'
         };
         const blob = new Blob([templates[type]], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
@@ -507,21 +548,68 @@
     /* =====================================================================
        TAB 2: MASTER TASK MATRIX
        ===================================================================== */
+    const RESPONSE_OPTION_PRESETS = [
+        'Pass;Fail;N/A',
+        'Done;Not Done;N/A',
+        'Replaced;Not Replaced;N/A',
+        'Change;No Change',
+        'Done;Not Done;N/A;Change'
+    ];
+
+    function splitSemicolonList(val) {
+        if (Array.isArray(val)) return val.map(v => String(v || '').trim()).filter(Boolean);
+        return String(val || '')
+            .split(';')
+            .map(s => s.trim())
+            .filter(Boolean);
+    }
+
+    function isCombustionTask(desc, mode) {
+        const d = String(desc || '').toLowerCase();
+        const m = String(mode || '').toLowerCase();
+        return d.includes('combustion') || m.includes('combustion');
+    }
+
+    function taskMatchesFilterToken(rawVal, filterVal) {
+        if (filterVal === 'All') return true;
+        const target = normalizeType(filterVal);
+        const list = splitSemicolonList(rawVal).map(normalizeType);
+        return list.includes('all') || list.includes(target);
+    }
+
     function renderTasksTab() {
-        const eqTypes = Array.from(new Set(tasks.map(t => t.Equipment_Type).filter(Boolean))).sort();
-        const visitTypes = Array.from(new Set(tasks.map(t => t.Visit_Type).filter(Boolean))).sort();
+        const eqTypes = Array.from(new Set(
+            tasks.flatMap(t => splitSemicolonList(t.Equipment_Types || t.Equipment_Type))
+                .filter(v => normalizeType(v) !== 'all')
+        )).sort();
+
+        const visitTypes = Array.from(new Set(
+            tasks.flatMap(t => splitSemicolonList(t.Visit_Types || t.Visit_Type))
+                .filter(v => normalizeType(v) !== 'all')
+        )).sort();
 
         const filtered = tasks
-            .filter(t => (taskEqFilter === 'All' || t.Equipment_Type === taskEqFilter))
-            .filter(t => (taskVisitFilter === 'All' || t.Visit_Type === taskVisitFilter))
-            .filter(t => matchesSearchQuery([t.Equipment_Type, t.Visit_Type, t.Task_Description, t.Task_Group_Mode, t.Reading_Label], taskSearch))
+            .filter(t => taskMatchesFilterToken(t.Equipment_Types || t.Equipment_Type, taskEqFilter))
+            .filter(t => taskMatchesFilterToken(t.Visit_Types || t.Visit_Type, taskVisitFilter))
+            .filter(t => matchesSearchQuery([
+                t.Equipment_Types || t.Equipment_Type,
+                t.Visit_Types || t.Visit_Type,
+                t.Task_Description,
+                t.Task_Group_Mode,
+                t.Response_Options,
+                t.Require_Notes_On,
+                t.Trigger_Fail_On,
+                t.Reading_Label,
+                t.Conditional_Rule
+            ], taskSearch))
             .sort((a, b) => {
+                const aOrd = parseInt(a.Sort_Order ?? a.Task_Order, 10) || 999;
+                const bOrd = parseInt(b.Sort_Order ?? b.Task_Order, 10) || 999;
+                if (aOrd !== bOrd) return aOrd - bOrd;
                 const aCsv = Number.isFinite(Number(a.csvOrder)) ? Number(a.csvOrder) : Number.MAX_SAFE_INTEGER;
                 const bCsv = Number.isFinite(Number(b.csvOrder)) ? Number(b.csvOrder) : Number.MAX_SAFE_INTEGER;
                 if (aCsv !== bCsv) return aCsv - bCsv;
-                return String(a.Equipment_Type || '').localeCompare(String(b.Equipment_Type || '')) ||
-                    String(a.Visit_Type || '').localeCompare(String(b.Visit_Type || '')) ||
-                    (parseInt(a.Task_Order, 10) || 999) - (parseInt(b.Task_Order, 10) || 999);
+                return String(a.Task_Description || '').localeCompare(String(b.Task_Description || ''));
             });
 
         return `
@@ -537,9 +625,16 @@
                         ${visitTypes.map(vt => `<option value="${esc(vt)}" ${taskVisitFilter === vt ? 'selected' : ''}>${esc(vt)}</option>`).join('')}
                     </select>
                 </div>
-                <button onclick="openTaskModal()" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold shadow-sm">
-                    <i class="fa-solid fa-plus mr-1.5"></i>Add Task
-                </button>
+                <div class="flex items-center gap-2">
+                    ${tasks.length > 0 ? `
+                        <button onclick="clearAllTasks()" class="px-3.5 py-2 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 font-bold">
+                            <i class="fa-solid fa-trash-can mr-1.5"></i>Clear Matrix
+                        </button>
+                    ` : ''}
+                    <button onclick="openTaskModal()" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold shadow-sm">
+                        <i class="fa-solid fa-plus mr-1.5"></i>Add Task
+                    </button>
+                </div>
             </div>
 
             ${filtered.length === 0 ? `
@@ -551,32 +646,56 @@
                     <table class="w-full text-left text-xs">
                         <thead class="bg-slate-50 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500">
                             <tr>
-                                <th class="px-4 py-3">Equipment Type</th>
-                                <th class="px-4 py-3">Visit</th>
-                                <th class="px-4 py-3">Ord</th>
+                                <th class="px-3 py-3">Ord</th>
                                 <th class="px-4 py-3">Task Description</th>
-                                <th class="px-4 py-3">Mode / Reading</th>
+                                <th class="px-4 py-3">Equipment Types</th>
+                                <th class="px-4 py-3">Visit Types</th>
+                                <th class="px-4 py-3">Buttons / Rules</th>
                                 <th class="px-4 py-3 text-right">Actions</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
-                            ${filtered.map(t => `
-                                <tr class="hover:bg-slate-50">
-                                    <td class="px-4 py-3 font-bold text-slate-900 whitespace-nowrap">${esc(t.Equipment_Type)}</td>
-                                    <td class="px-4 py-3 whitespace-nowrap"><span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold text-[10px]">${esc(t.Visit_Type)}</span></td>
-                                    <td class="px-4 py-3 font-mono text-slate-500">${esc(t.Task_Order)}</td>
-                                    <td class="px-4 py-3 text-slate-800 max-w-md">${esc(t.Task_Description)}</td>
-                                    <td class="px-4 py-3 text-[11px] text-slate-600 whitespace-nowrap">
-                                        <div>${esc(t.Task_Group_Mode || 'Combined_Checkbox')}</div>
-                                        ${t.Reading_Label ? `<div class="text-blue-600 font-semibold">${esc(t.Reading_Label)} ${t.Reading_Unit ? `(${esc(t.Reading_Unit)})` : ''}</div>` : ''}
-                                        ${String(t.Requires_Photo_On_Fail || '').toLowerCase() === 'yes' ? `<span class="text-rose-600 font-bold text-[10px]"><i class="fa-solid fa-camera mr-1"></i>Photo on Fail</span>` : ''}
+                            ${filtered.map(t => {
+                                const eqDisplay = t.Equipment_Types || t.Equipment_Type || '';
+                                const visitDisplay = t.Visit_Types || t.Visit_Type || 'ALL';
+                                const sortVal = t.Sort_Order ?? t.Task_Order ?? '—';
+                                const alwaysPhoto = String(t.Requires_Photo_Always || '').toLowerCase() === 'yes' || isCombustionTask(t.Task_Description, t.Task_Group_Mode);
+                                const failPhoto = !alwaysPhoto && String(t.Requires_Photo_On_Fail || '').toLowerCase() === 'yes';
+                                const isOil = t.isOil || String(t.Conditional_Rule || '').toLowerCase().includes('oil');
+                                return `
+                                <tr class="hover:bg-slate-50 align-top">
+                                    <td class="px-3 py-3 font-mono font-bold text-slate-600 whitespace-nowrap">${esc(sortVal)}</td>
+                                    <td class="px-4 py-3 text-slate-900 max-w-md">
+                                        <div class="font-semibold">${esc(t.Task_Description)}</div>
+                                        <div class="flex flex-wrap gap-1.5 mt-1">
+                                            <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">${esc(t.Task_Group_Mode || 'Standard')}</span>
+                                            ${isOil ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">Oil Only</span>` : ''}
+                                            ${t.Reading_Label ? `<span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-bold">${esc(t.Reading_Label)}${t.Reading_Unit ? ` (${esc(t.Reading_Unit)})` : ''}</span>` : ''}
+                                        </div>
+                                    </td>
+                                    <td class="px-4 py-3 text-slate-700 max-w-[200px]">
+                                        <div class="flex flex-wrap gap-1">
+                                            ${splitSemicolonList(eqDisplay).map(eq => `<span class="px-2 py-0.5 rounded-md ${normalizeType(eq) === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-800'} font-bold text-[10px]">${esc(eq)}</span>`).join('')}
+                                        </div>
+                                    </td>
+                                    <td class="px-4 py-3 text-slate-700 max-w-[160px]">
+                                        <div class="flex flex-wrap gap-1">
+                                            ${splitSemicolonList(visitDisplay).map(vt => `<span class="px-2 py-0.5 rounded-md ${normalizeType(vt) === 'all' ? 'bg-slate-800 text-white' : 'bg-blue-50 text-blue-800'} font-bold text-[10px]">${esc(vt)}</span>`).join('')}
+                                        </div>
+                                    </td>
+                                    <td class="px-4 py-3 text-[11px] text-slate-600 space-y-1 whitespace-nowrap">
+                                        <div class="font-bold text-slate-800">${esc(t.Response_Options || 'Pass;Fail;N/A (Default)')}</div>
+                                        ${t.Require_Notes_On ? `<div class="text-[10px] text-amber-700 font-semibold">Notes on: ${esc(t.Require_Notes_On)}</div>` : ''}
+                                        ${t.Trigger_Fail_On ? `<div class="text-[10px] text-rose-700 font-semibold">Fail Queue on: ${esc(t.Trigger_Fail_On)}</div>` : ''}
+                                        ${alwaysPhoto ? `<div class="text-purple-700 font-extrabold text-[10px]"><i class="fa-solid fa-camera mr-1"></i>Photo Always Required</div>` : ''}
+                                        ${failPhoto ? `<div class="text-rose-600 font-bold text-[10px]"><i class="fa-solid fa-camera mr-1"></i>Photo on Fail</div>` : ''}
                                     </td>
                                     <td class="px-4 py-3 text-right whitespace-nowrap space-x-2">
                                         <button onclick="openTaskModal('${esc(t.id)}')" class="text-blue-600 hover:underline font-bold">Edit</button>
                                         <button onclick="deleteTask('${esc(t.id)}')" class="text-rose-600 hover:underline font-bold">Delete</button>
                                     </td>
                                 </tr>
-                            `).join('')}
+                            `;}).join('')}
                         </tbody>
                     </table>
                 </div>
@@ -586,45 +705,79 @@
 
     function openTaskModal(taskId = null) {
         const t = taskId ? tasks.find(x => x.id === taskId) : null;
+        const curResp = splitSemicolonList(t?.Response_Options).join(';');
+        const curMode = t?.Task_Group_Mode || 'Standard';
+        const isComb = isCombustionTask(t?.Task_Description, curMode);
+        const alwaysPhoto = isComb || String(t?.Requires_Photo_Always || '').toLowerCase() === 'yes';
+
         const body = `
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Equipment Type *</label>
-                    <input id="tm-eq-type" type="text" value="${esc(t?.Equipment_Type || '')}" placeholder="e.g., Rooftop Unit" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Visit Type *</label>
-                    <input id="tm-visit-type" type="text" value="${esc(t?.Visit_Type || 'Cooling')}" placeholder="e.g., Cooling, Heating, All" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Task Order</label>
-                    <input id="tm-order" type="number" value="${esc(t?.Task_Order || 1)}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Group Mode</label>
-                    <select id="tm-mode" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
-                        <option value="Combined_Checkbox" ${(t?.Task_Group_Mode || 'Combined_Checkbox') === 'Combined_Checkbox' ? 'selected' : ''}>Combined_Checkbox</option>
-                        <option value="Individual_Checkbox" ${t?.Task_Group_Mode === 'Individual_Checkbox' ? 'selected' : ''}>Individual_Checkbox</option>
-                        <option value="Individual_Reading" ${t?.Task_Group_Mode === 'Individual_Reading' ? 'selected' : ''}>Individual_Reading</option>
-                        <option value="Combustion_Analysis" ${t?.Task_Group_Mode === 'Combustion_Analysis' ? 'selected' : ''}>Combustion_Analysis</option>
-                    </select>
-                </div>
                 <div class="sm:col-span-2">
                     <label class="block font-bold text-slate-700 mb-1">Task Description *</label>
-                    <textarea id="tm-desc" rows="2" class="w-full rounded-xl border border-slate-300 p-2.5">${esc(t?.Task_Description || '')}</textarea>
+                    <textarea id="tm-desc" rows="2" placeholder="e.g., Check & replace air filters" class="w-full rounded-xl border border-slate-300 p-2.5">${esc(t?.Task_Description || '')}</textarea>
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Equipment Types * <span class="font-normal text-slate-400">(use ; or ALL)</span></label>
+                    <input id="tm-eq-type" type="text" value="${esc(t?.Equipment_Types || t?.Equipment_Type || '')}" placeholder="e.g., RTU; AHU; Boiler or ALL" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Visit Types * <span class="font-normal text-slate-400">(use ; or ALL)</span></label>
+                    <input id="tm-visit-type" type="text" value="${esc(t?.Visit_Types || t?.Visit_Type || 'ALL')}" placeholder="e.g., Cooling; Heating or ALL" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Sort Order</label>
+                    <input id="tm-order" type="number" value="${esc(t?.Sort_Order ?? t?.Task_Order ?? 10)}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Task Group Mode</label>
+                    <select id="tm-mode" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
+                        <option value="Standard" ${curMode === 'Standard' ? 'selected' : ''}>Standard (Own Card)</option>
+                        <option value="Grouped" ${curMode === 'Grouped' ? 'selected' : ''}>Grouped (Combine Matching Sort Order)</option>
+                        <option value="Individual_Reading" ${curMode === 'Individual_Reading' ? 'selected' : ''}>Individual_Reading</option>
+                        <option value="Combustion_Analysis" ${curMode === 'Combustion_Analysis' ? 'selected' : ''}>Combustion_Analysis</option>
+                        ${curMode === 'Combined_Checkbox' ? `<option value="Combined_Checkbox" selected>Combined_Checkbox (Legacy)</option>` : ''}
+                        ${curMode === 'Individual_Checkbox' ? `<option value="Individual_Checkbox" selected>Individual_Checkbox (Legacy)</option>` : ''}
+                    </select>
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Response Options</label>
+                    <select id="tm-response-opts" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
+                        <option value="" ${!curResp ? 'selected' : ''}>Default (Pass;Fail;N/A or Special Card)</option>
+                        ${RESPONSE_OPTION_PRESETS.map(p => `<option value="${esc(p)}" ${curResp === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+                        ${curResp && !RESPONSE_OPTION_PRESETS.includes(curResp) ? `<option value="${esc(curResp)}" selected>${esc(curResp)}</option>` : ''}
+                    </select>
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Conditional Rule</label>
+                    <select id="tm-cond-rule" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
+                        <option value="" ${!t?.Conditional_Rule && !t?.isOil ? 'selected' : ''}>None (Always Show)</option>
+                        <option value="Oil" ${t?.isOil || String(t?.Conditional_Rule || '').toLowerCase() === 'oil' ? 'selected' : ''}>Oil (Show Only When Oil Fuel Selected)</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Require Notes On <span class="font-normal text-slate-400">(use ;)</span></label>
+                    <input id="tm-req-notes" type="text" value="${esc(t?.Require_Notes_On || '')}" placeholder="e.g., Fail or Not Replaced" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Trigger Fail Queue On <span class="font-normal text-slate-400">(use ; or None)</span></label>
+                    <input id="tm-trigger-fail" type="text" value="${esc(t?.Trigger_Fail_On || '')}" placeholder="Blank = Fail only, or None" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Reading Label (Optional)</label>
-                    <input id="tm-read-lbl" type="text" value="${esc(t?.Reading_Label || '')}" placeholder="e.g., Delta T, Blower Amps" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <input id="tm-read-lbl" type="text" value="${esc(t?.Reading_Label || '')}" placeholder="e.g., Nozzle Size/Type/Degree" class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Reading Unit (Optional)</label>
-                    <input id="tm-read-unit" type="text" value="${esc(t?.Reading_Unit || '')}" placeholder="e.g., °F, Amps, Volts" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <input id="tm-read-unit" type="text" value="${esc(t?.Reading_Unit || '')}" placeholder="e.g., °F, Amps, in. w.c." class="w-full rounded-xl border border-slate-300 px-3 py-2">
                 </div>
-                <div class="sm:col-span-2">
-                    <label class="inline-flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
-                        <input id="tm-photo-fail" type="checkbox" ${String(t?.Requires_Photo_On_Fail || '').toLowerCase() === 'yes' ? 'checked' : ''} class="rounded text-red-600">
-                        <span>Require photo upload when marked Fail</span>
+                <div class="sm:col-span-2 space-y-2 pt-1">
+                    <label class="flex items-center gap-2 font-bold text-slate-700 cursor-pointer">
+                        <input id="tm-photo-fail" type="checkbox" ${alwaysPhoto || String(t?.Requires_Photo_On_Fail || '').toLowerCase() === 'yes' ? 'checked' : ''} class="rounded text-red-600">
+                        <span>Require photo upload when Fail / Trigger option is selected</span>
+                    </label>
+                    <label class="flex items-center gap-2 font-bold text-purple-800 cursor-pointer">
+                        <input id="tm-photo-always" type="checkbox" ${alwaysPhoto ? 'checked' : ''} class="rounded text-purple-600">
+                        <span>Always require photo (automatically enforced on Combustion Efficiency / Combustion tasks)</span>
                     </label>
                 </div>
             </div>
@@ -633,24 +786,47 @@
             <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
             <button onclick="saveTask('${esc(taskId || '')}')" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold">Save Task</button>
         `;
-        openModal(t ? 'Edit Master Task' : 'Add Master Task', body, footer, 'max-w-xl');
+        openModal(t ? 'Edit Master Task' : 'Add Master Task', body, footer, 'max-w-2xl');
     }
 
     async function saveTask(taskId) {
+        const eqList = splitSemicolonList(document.getElementById('tm-eq-type').value);
+        const visitList = splitSemicolonList(document.getElementById('tm-visit-type').value);
+        const desc = document.getElementById('tm-desc').value.trim();
+        const mode = document.getElementById('tm-mode').value;
+        const sortOrder = parseInt(document.getElementById('tm-order').value, 10) || 10;
+        const condRule = document.getElementById('tm-cond-rule').value.trim();
+        const combustionAlways = isCombustionTask(desc, mode);
+        const photoAlways = combustionAlways || document.getElementById('tm-photo-always').checked;
+        const photoOnFail = photoAlways || document.getElementById('tm-photo-fail').checked;
+
+        if (!eqList.length || !visitList.length || !desc) {
+            return showToast('Equipment Types, Visit Types, and Task Description are required.', 'error');
+        }
+
         const data = {
-            Equipment_Type: document.getElementById('tm-eq-type').value.trim(),
-            Visit_Type: document.getElementById('tm-visit-type').value.trim(),
-            Task_Order: parseInt(document.getElementById('tm-order').value, 10) || 1,
-            Task_Group_Mode: document.getElementById('tm-mode').value,
-            Task_Description: document.getElementById('tm-desc').value.trim(),
+            Sort_Order: sortOrder,
+            Task_Order: sortOrder,
+            Equipment_Types: eqList.join('; '),
+            Equipment_Type: eqList.join('; '),
+            equipmentTypesList: eqList,
+            Visit_Types: visitList.join('; '),
+            Visit_Type: visitList.join('; '),
+            visitTypesList: visitList,
+            Task_Group_Mode: mode,
+            Task_Description: desc,
+            Response_Options: document.getElementById('tm-response-opts').value.trim(),
+            Require_Notes_On: splitSemicolonList(document.getElementById('tm-req-notes').value).join(';'),
+            Trigger_Fail_On: splitSemicolonList(document.getElementById('tm-trigger-fail').value).join(';'),
             Reading_Label: document.getElementById('tm-read-lbl').value.trim(),
             Reading_Unit: document.getElementById('tm-read-unit').value.trim(),
-            Requires_Photo_On_Fail: document.getElementById('tm-photo-fail').checked ? 'Yes' : 'No',
+            Requires_Photo_On_Fail: photoOnFail ? 'Yes' : 'No',
+            Requires_Photo_Always: photoAlways ? 'Yes' : 'No',
+            Conditional_Rule: condRule,
+            isOil: condRule.toLowerCase().includes('oil'),
             updatedAt: new Date().toISOString()
         };
-        if (!data.Equipment_Type || !data.Visit_Type || !data.Task_Description) {
-            return showToast('Equipment Type, Visit Type, and Description are required.', 'error');
-        }
+
         try {
             if (taskId) {
                 await db.collection('tasks').doc(taskId).set(data, { merge: true });
@@ -663,7 +839,7 @@
                 await db.collection('tasks').add(data);
             }
             closeModal();
-            showToast('Task saved.', 'success');
+            showToast(combustionAlways ? 'Task saved (Photo Always Required enforced).' : 'Task saved.', 'success');
         } catch (err) {
             showToast(err.message || 'Failed to save task.', 'error');
         }
@@ -676,6 +852,22 @@
             showToast('Task deleted.', 'info');
         } catch (err) {
             showToast(err.message || 'Failed to delete task.', 'error');
+        }
+    }
+
+    async function clearAllTasks() {
+        if (!confirm(`Delete all ${tasks.length} tasks from the Master Task Matrix? Use this before uploading a brand-new Task Matrix CSV.`)) return;
+        try {
+            const snap = await db.collection('tasks').get();
+            const docs = snap.docs;
+            for (let i = 0; i < docs.length; i += 400) {
+                const batch = db.batch();
+                docs.slice(i, i + 400).forEach(d => batch.delete(d.ref));
+                await batch.commit();
+            }
+            showToast(`Cleared ${docs.length} task(s). Ready for new CSV upload.`, 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to clear tasks.', 'error');
         }
     }
 

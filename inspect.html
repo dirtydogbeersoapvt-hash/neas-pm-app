@@ -80,7 +80,7 @@
         }
     });
 
-function getTaskCardType(item) {
+ffunction getTaskCardType(item) {
         if (!item) return 'standard';
         const mode = item.Task_Group_Mode || 'Combined_Checkbox';
         const desc = String(item.Task_Description || '');
@@ -92,7 +92,6 @@ function getTaskCardType(item) {
         }
         if ((mode === 'Grouped' || mode === 'Combined_Checkbox') && subTasks.length > 0) {
             return 'combined';
-        }
         }
         if (mode === 'Combustion_Analysis' || /combustion/i.test(matchText)) return 'combustion';
         if (/\b(voltage|volts?)\b/i.test(matchText)) return 'voltage';

@@ -26,8 +26,32 @@
     let deficiencies = [];
     let workOrders = [];
     let changeQueue = [];
+    let partsRequests = [];
+    let woRequests = [];
     let sites = [];
     let users = [];
+
+    const DISPATCH_EMAIL = 'NEAirDispatch@neair.com';
+
+    // Parts Queue filters & sort
+    let partsStatusFilter = 'Active';
+    let partsTechFilter = 'All';
+    let partsSortBy = 'status';
+    let partsSearch = '';
+    let selectedPartsModalStatus = '';
+
+    // WO Requests filters & sort
+    let woReqStatusFilter = 'Active';
+    let woReqTechFilter = 'All';
+    let woReqSortBy = 'status';
+    let woReqSearch = '';
+    let selectedWoReqModalStatus = '';
+
+    const PARTS_STATUS_OPTIONS = ['Pending', 'Quoted', 'Ordered', 'Received', 'Closed'];
+    const PARTS_STATUS_RANK = { 'Pending': 1, 'Quoted': 2, 'Ordered': 3, 'Received': 4, 'Closed': 5 };
+
+    const WO_REQ_STATUS_OPTIONS = ['Pending', 'WO Created', 'Closed'];
+    const WO_REQ_STATUS_RANK = { 'Pending': 1, 'WO Created': 2, 'Closed': 3 };
 
     let activeTab = getHashTab();
 
@@ -89,26 +113,36 @@
         'Rejected': 3
     };
 
-    function getHashTab() {
-        const h = (window.location.hash || '').replace('#', '').toLowerCase();
+    function normalizeQueueHash(rawHash) {
+        const h = String(rawHash || '').replace('#', '').toLowerCase().trim();
         if (h === 'review' || h === 'changes' || h === 'deficiencies') return h;
+        if (h === 'parts' || h === 'partsqueue' || h === 'parts-queue' || h === 'partsrequests') return 'parts';
+        if (h === 'worequests' || h === 'wo-requests' || h === 'requests' || h === 'workorderrequests') return 'worequests';
         return 'review';
+    }
+
+    function isAdminOnlyQueueTab(tab) {
+        return tab === 'review' || tab === 'changes' || tab === 'parts' || tab === 'worequests';
+    }
+
+    function getHashTab() {
+        return normalizeQueueHash(window.location.hash);
     }
 
     initPage({
         activePage: activeTab,
         title: 'Queues & Office Review',
-        subtitle: 'Approve completed Work Orders, review equipment & site map updates, and track failed inspection items.',
+        subtitle: 'Approve completed Work Orders, review equipment updates, track deficiencies, and manage parts & repair requests.',
         adminOnly: false,
         onReady: () => {
-            if (!isAdmin() && (activeTab === 'review' || activeTab === 'changes')) {
+            if (!isAdmin() && isAdminOnlyQueueTab(activeTab)) {
                 activeTab = 'deficiencies';
                 window.location.hash = 'deficiencies';
             }
             updateSidebarHighlight();
             window.addEventListener('hashchange', () => {
                 let next = getHashTab();
-                if (!isAdmin() && (next === 'review' || next === 'changes')) next = 'deficiencies';
+                if (!isAdmin() && isAdminOnlyQueueTab(next)) next = 'deficiencies';
                 activeTab = next;
                 updateSidebarHighlight();
                 renderQueuesPage();
@@ -134,7 +168,8 @@
         document.querySelectorAll('#app-sidebar nav a').forEach(a => {
             const href = a.getAttribute('href') || '';
             if (href.startsWith('queues.html#')) {
-                const isMatch = href === `queues.html#${activeTab}`;
+                const linkTab = normalizeQueueHash(href.split('#')[1]);
+                const isMatch = linkTab === activeTab;
                 a.className = isMatch
                     ? 'w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold transition bg-red-600 text-white shadow-sm'
                     : 'w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold transition text-slate-300 hover:bg-slate-800 hover:text-white';
@@ -143,7 +178,7 @@
     }
 
     function switchTab(tab) {
-        if (!isAdmin() && (tab === 'review' || tab === 'changes')) return;
+        if (!isAdmin() && isAdminOnlyQueueTab(tab)) return;
         activeTab = tab;
         window.location.hash = tab;
         updateSidebarHighlight();
@@ -171,6 +206,18 @@
             db.collection('changeQueue').onSnapshot((snap) => {
                 changeQueue = snap.docs.map(d => ({ id: d.id, ...d.data() }))
                     .sort((a, b) => String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')));
+                renderQueuesPage();
+            }, (err) => console.error(err));
+
+            db.collection('partsRequests').onSnapshot((snap) => {
+                partsRequests = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+                renderQueuesPage();
+            }, (err) => console.error(err));
+
+            db.collection('woRequests').onSnapshot((snap) => {
+                woRequests = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
                 renderQueuesPage();
             }, (err) => console.error(err));
 
@@ -252,6 +299,8 @@
         }).length;
         const pendingReviewCount = workOrders.filter(w => w.status === 'Pending Office Review').length;
         const pendingChangeCount = changeQueue.filter(c => (c.status || 'Pending') === 'Pending').length;
+        const activePartsCount = partsRequests.filter(p => (p.status || 'Pending') !== 'Closed').length;
+        const activeWoReqCount = woRequests.filter(r => (r.status || 'Pending') !== 'Closed').length;
 
         const tabBtn = (id, icon, label, count, badgeCls) => {
             const on = activeTab === id;
@@ -267,12 +316,16 @@
         let bodyHtml = renderDeficienciesTab();
         if (activeTab === 'review' && admin) bodyHtml = renderReviewTab();
         else if (activeTab === 'changes' && admin) bodyHtml = renderChangesTab();
+        else if (activeTab === 'parts' && admin) bodyHtml = renderPartsQueueTab();
+        else if (activeTab === 'worequests' && admin) bodyHtml = renderWoRequestsTab();
 
         main.innerHTML = `
             <div class="flex flex-wrap items-center gap-2">
                 ${admin ? tabBtn('review', 'fa-file-pdf', 'Office Review', pendingReviewCount, 'bg-amber-100 text-amber-800') : ''}
                 ${admin ? tabBtn('changes', 'fa-code-pull-request', 'Change Queue', pendingChangeCount, 'bg-blue-100 text-blue-800') : ''}
                 ${tabBtn('deficiencies', 'fa-triangle-exclamation', 'Fail Queue', activeDefCount, 'bg-rose-100 text-rose-700')}
+                ${admin ? tabBtn('parts', 'fa-gears', 'Parts Queue', activePartsCount, 'bg-indigo-100 text-indigo-800') : ''}
+                ${admin ? tabBtn('worequests', 'fa-file-circle-plus', 'WO Requests', activeWoReqCount, 'bg-amber-100 text-amber-900') : ''}
             </div>
             ${bodyHtml}
         `;
@@ -1354,6 +1407,760 @@
             </div>
         `;
         window.print();
+    }
+
+    /* =====================================================================
+       SHARED HELPERS: CLIPBOARD & MAILTO DISPATCH
+       ===================================================================== */
+    function copyTextToClipboard(text, successMsg = 'Copied to clipboard.') {
+        const str = String(text || '');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(str)
+                .then(() => showToast(successMsg, 'success'))
+                .catch(() => fallbackCopyText(str, successMsg));
+        } else {
+            fallbackCopyText(str, successMsg);
+        }
+    }
+
+    function fallbackCopyText(text, successMsg) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+            document.execCommand('copy');
+            showToast(successMsg, 'success');
+        } catch {
+            showToast('Could not copy text automatically.', 'error');
+        }
+        document.body.removeChild(ta);
+    }
+
+    function openDispatchMailto(subject, body) {
+        const href = `mailto:${encodeURIComponent(DISPATCH_EMAIL)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        window.location.href = href;
+    }
+
+    /* =====================================================================
+       TAB 4: PARTS QUEUE (partsRequests)
+       ===================================================================== */
+    function getPartsStatusBadge(st) {
+        if (st === 'Closed') return 'bg-slate-200 text-slate-700';
+        if (st === 'Received') return 'bg-emerald-100 text-emerald-800';
+        if (st === 'Ordered') return 'bg-blue-100 text-blue-800';
+        if (st === 'Quoted') return 'bg-purple-100 text-purple-800';
+        return 'bg-amber-100 text-amber-900';
+    }
+
+    function buildPartsEmailPayload(pr) {
+        const flags = [];
+        if (pr.redTagShutdownIssued) flags.push('RED TAG SHUTDOWN ISSUED');
+        if (pr.redTagWarningIssued) flags.push('RED TAG WARNING ISSUED');
+        if (pr.rushShippingApproved) flags.push('RUSH SHIPPING APPROVED');
+
+        const partsLines = (pr.parts || []).map((p, idx) =>
+            `${idx + 1}. ${p.description} | Qty: ${p.qty}${p.partNumber ? ` | Part #: ${p.partNumber}` : ''}`
+        ).join('\n') || 'None listed';
+
+        const failLines = (pr.failedTasks || []).map(f =>
+            `- ${f.taskDescription || 'Failed Task'}${f.notes ? ': ' + f.notes : ''}`
+        ).join('\n');
+
+        const urgentPrefix = flags.length ? `[${flags.join(' / ')}] ` : '';
+        const subject = `${urgentPrefix}Parts Request — ${pr.siteName || pr.siteKey} — ${pr.equipmentTag} (WO #${pr.woNumber || '—'})`;
+
+        const body = [
+            `PARTS REQUEST`,
+            flags.length ? `FLAGS: ${flags.join(' | ')}` : '',
+            `Status: ${pr.status || 'Pending'}`,
+            `Date Submitted: ${pr.dateSubmitted || formatDate(pr.createdAt)}`,
+            `Technician: ${pr.techName || 'Technician'}`,
+            `Original PM WO #: ${pr.woNumber || '—'}`,
+            ``,
+            `SITE & CONTACT`,
+            `Site: ${pr.siteName || pr.siteKey}`,
+            `Contact: ${pr.contactName || '—'} | ${pr.contactEmail || '—'} | ${pr.contactPhone || '—'}`,
+            ``,
+            `EQUIPMENT`,
+            `Tag: ${pr.equipmentTag || '—'} (${pr.equipmentType || '—'})`,
+            `Make / Model / Serial: ${pr.make || '—'} / ${pr.model || '—'} / ${pr.serial || '—'}`,
+            ``,
+            `APPROVAL`,
+            `Type: ${pr.approvalType || '—'}`,
+            pr.laborEstimate ? `Labor Estimate: ${pr.laborEstimate}` : '',
+            ``,
+            `PARTS NEEDED`,
+            partsLines,
+            pr.comments ? `\nADDITIONAL COMMENTS\n${pr.comments}` : '',
+            failLines ? `\nFAILED PM TASK(S)\n${failLines}` : ''
+        ].filter(Boolean).join('\n');
+
+        return { subject, body };
+    }
+
+    function renderPartsQueueTab() {
+        const techOptions = getTechNameOptions(partsRequests.map(p => p.techName));
+
+        const filtered = partsRequests
+            .filter(p => {
+                const st = p.status || 'Pending';
+                if (partsStatusFilter === 'Active' && st === 'Closed') return false;
+                else if (partsStatusFilter !== 'All' && partsStatusFilter !== 'Active' && st !== partsStatusFilter) return false;
+                if (partsTechFilter !== 'All' && String(p.techName || '').trim() !== partsTechFilter) return false;
+
+                const partsText = (p.parts || []).map(x => `${x.description} ${x.partNumber}`).join(' ');
+                const notesText = (p.officeNotes || []).map(n => n.text).join(' ');
+                return matchesSearchQuery([
+                    p.woNumber, p.siteName, p.siteKey, p.equipmentTag, p.equipmentType,
+                    p.make, p.model, p.serial, p.techName, p.contactName, p.approvalType,
+                    p.comments, partsText, notesText
+                ], partsSearch);
+            })
+            .sort((a, b) => {
+                const aCs = getCustomerAndSite(a.siteKey, a.siteName);
+                const bCs = getCustomerAndSite(b.siteKey, b.siteName);
+                if (partsSortBy === 'customer') return aCs.customer.localeCompare(bCs.customer) || aCs.site.localeCompare(bCs.site);
+                if (partsSortBy === 'tech') return String(a.techName || 'zzzz').localeCompare(String(b.techName || 'zzzz')) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+                if (partsSortBy === 'newest') return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+                const aRank = PARTS_STATUS_RANK[a.status || 'Pending'] || 99;
+                const bRank = PARTS_STATUS_RANK[b.status || 'Pending'] || 99;
+                return (aRank - bRank) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+            });
+
+        return `
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                    <input id="parts-search" type="text" value="${esc(partsSearch)}"
+                        oninput="partsSearch=this.value; renderQueuesPage(); refocusInput('parts-search');"
+                        placeholder="Search site, unit, part, WO #, tech..."
+                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-64">
+                    <select onchange="partsStatusFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="Active" ${partsStatusFilter === 'Active' ? 'selected' : ''}>Active (Not Closed)</option>
+                        ${PARTS_STATUS_OPTIONS.map(st => `<option value="${esc(st)}" ${partsStatusFilter === st ? 'selected' : ''}>${esc(st)}</option>`).join('')}
+                        <option value="All" ${partsStatusFilter === 'All' ? 'selected' : ''}>All Statuses</option>
+                    </select>
+                    <select onchange="partsTechFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="All" ${partsTechFilter === 'All' ? 'selected' : ''}>All Technicians</option>
+                        ${techOptions.map(name => `<option value="${esc(name)}" ${partsTechFilter === name ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+                    </select>
+                    <select onchange="partsSortBy=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="status" ${partsSortBy === 'status' ? 'selected' : ''}>Sort: Status</option>
+                        <option value="newest" ${partsSortBy === 'newest' ? 'selected' : ''}>Sort: Newest First</option>
+                        <option value="customer" ${partsSortBy === 'customer' ? 'selected' : ''}>Sort: Customer Name</option>
+                        <option value="tech" ${partsSortBy === 'tech' ? 'selected' : ''}>Sort: Technician</option>
+                    </select>
+                </div>
+                <div class="text-slate-500 font-semibold">${filtered.length} request${filtered.length === 1 ? '' : 's'}</div>
+            </div>
+
+            ${filtered.length === 0 ? `
+                <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-500">
+                    <i class="fa-solid fa-gears text-3xl text-slate-300 mb-2"></i>
+                    <p class="text-sm font-extrabold text-slate-800">No Parts Requests Found</p>
+                    <p class="mt-1">Parts requests submitted by field technicians after a failed inspection item will appear here.</p>
+                </div>
+            ` : `
+                <div class="space-y-4">
+                    ${filtered.map(pr => {
+                        const st = pr.status || 'Pending';
+                        const hasRedTag = Boolean(pr.redTagShutdownIssued || pr.redTagWarningIssued);
+                        const cardBorder = pr.redTagShutdownIssued
+                            ? 'border-rose-400 ring-1 ring-rose-200'
+                            : (hasRedTag || pr.rushShippingApproved ? 'border-amber-300' : 'border-slate-200');
+                        const noteLog = Array.isArray(pr.officeNotes) ? pr.officeNotes : [];
+
+                        return `
+                            <div class="bg-white rounded-2xl border ${cardBorder} shadow-sm overflow-hidden text-xs">
+                                <div class="p-4 sm:p-5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-start justify-between gap-3">
+                                    <div class="space-y-1.5">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${getPartsStatusBadge(st)}">${esc(st)}</span>
+                                            <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold ${pr.approvalType === 'T&M Approved' ? 'bg-emerald-100 text-emerald-800' : 'bg-indigo-100 text-indigo-800'}">${esc(pr.approvalType || 'Approval TBD')}</span>
+                                            ${pr.redTagShutdownIssued ? `<span class="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold"><i class="fa-solid fa-octagon-exclamation mr-1"></i>RED TAG SHUTDOWN</span>` : ''}
+                                            ${pr.redTagWarningIssued ? `<span class="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-extrabold"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Red Tag Warning</span>` : ''}
+                                            ${pr.rushShippingApproved ? `<span class="px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-extrabold"><i class="fa-solid fa-bolt mr-1"></i>Rush Shipping</span>` : ''}
+                                            ${pr.emailStatus === 'Sent' ? `<span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold"><i class="fa-solid fa-envelope-circle-check mr-1"></i>Emailed Dispatch</span>` : ''}
+                                        </div>
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="text-sm font-extrabold text-slate-900">${esc(pr.siteName || pr.siteKey)}</span>
+                                            <span class="font-mono font-extrabold text-slate-900 bg-white border border-slate-200 px-2 py-0.5 rounded-md">${esc(pr.equipmentTag)}</span>
+                                            ${pr.woId ? `<a href="workorder.html?id=${encodeURIComponent(pr.woId)}" class="font-mono font-bold text-blue-600 hover:underline">WO #${esc(pr.woNumber)}</a>` : `<span class="font-mono text-slate-500">WO #${esc(pr.woNumber || '—')}</span>`}
+                                        </div>
+                                        <div class="text-[11px] text-slate-500">
+                                            Submitted by <strong>${esc(pr.techName || 'Technician')}</strong> on ${esc(formatDateTime(pr.createdAt))}
+                                        </div>
+                                    </div>
+
+                                    <div class="flex flex-wrap items-center gap-2 shrink-0">
+                                        <button onclick="emailPartsRequest('${esc(pr.id)}')" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-sm">
+                                            <i class="fa-solid fa-envelope mr-1.5"></i>Email Dispatch
+                                        </button>
+                                        <button onclick="copyPartsRequestSummary('${esc(pr.id)}')" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold">
+                                            <i class="fa-solid fa-copy mr-1"></i>Copy
+                                        </button>
+                                        <button onclick="openPartsStatusModal('${esc(pr.id)}')" class="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm">
+                                            <i class="fa-solid fa-sliders mr-1.5"></i>Change Status
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="p-4 sm:p-5 space-y-4">
+                                    <div class="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                                        <div>
+                                            <div class="text-[10px] font-bold uppercase text-slate-400">Site Contact</div>
+                                            <div class="font-bold text-slate-900">${esc(pr.contactName || '—')}</div>
+                                            <div class="text-[11px] text-slate-600">${esc(pr.contactPhone || '—')}</div>
+                                            <div class="text-[11px] text-slate-500 break-all">${esc(pr.contactEmail || '—')}</div>
+                                        </div>
+                                        <div>
+                                            <div class="text-[10px] font-bold uppercase text-slate-400">Unit Nameplate (${esc(pr.equipmentType || 'Unit')})</div>
+                                            <div class="font-bold text-slate-900">${esc(pr.make || '—')}</div>
+                                            <div class="font-mono text-[11px] text-slate-700">Mod: ${esc(pr.model || '—')}</div>
+                                            <div class="font-mono text-[11px] text-slate-700">S/N: ${esc(pr.serial || '—')}</div>
+                                        </div>
+                                        <div>
+                                            <div class="text-[10px] font-bold uppercase text-slate-400">Approval &amp; Labor</div>
+                                            <div class="font-bold text-slate-900">${esc(pr.approvalType || '—')}</div>
+                                            ${pr.laborEstimate ? `<div class="text-[11px] text-indigo-800 font-semibold mt-0.5">Labor Est: ${esc(pr.laborEstimate)}</div>` : ''}
+                                            ${pr.nameplateChangeSubmitted ? `<div class="text-[10px] text-blue-700 font-bold mt-1"><i class="fa-solid fa-code-pull-request mr-1"></i>Nameplate update sent to Change Queue</div>` : ''}
+                                        </div>
+                                    </div>
+
+                                    <div class="rounded-xl border border-slate-200 overflow-x-auto">
+                                        <table class="w-full text-left">
+                                            <thead class="bg-slate-50 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500">
+                                                <tr>
+                                                    <th class="px-3.5 py-2">Part Description</th>
+                                                    <th class="px-3.5 py-2 text-center w-20">Qty</th>
+                                                    <th class="px-3.5 py-2 w-44">Part #</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody class="divide-y divide-slate-100">
+                                                ${(pr.parts || []).map(item => `
+                                                    <tr>
+                                                        <td class="px-3.5 py-2 font-bold text-slate-900">${esc(item.description)}</td>
+                                                        <td class="px-3.5 py-2 text-center font-mono font-extrabold text-indigo-700">${esc(item.qty)}</td>
+                                                        <td class="px-3.5 py-2 font-mono text-slate-600">${esc(item.partNumber || '—')}</td>
+                                                    </tr>
+                                                `).join('')}
+                                            </tbody>
+                                        </table>
+                                    </div>
+
+                                    ${pr.comments ? `
+                                        <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950">
+                                            <strong class="text-[10px] uppercase tracking-wider text-amber-800 mr-1.5">Tech Comments:</strong>${esc(pr.comments)}
+                                        </div>
+                                    ` : ''}
+
+                                    ${(pr.failedTasks || []).length > 0 ? `
+                                        <div class="p-3 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1">
+                                            <div class="text-[10px] font-extrabold uppercase tracking-wider text-rose-800">Failed PM Task Context</div>
+                                            ${pr.failedTasks.map(f => `
+                                                <div class="text-rose-950"><strong>${esc(f.taskDescription || 'Failed Task')}</strong>${f.notes ? ` — ${esc(f.notes)}` : ''}</div>
+                                            `).join('')}
+                                        </div>
+                                    ` : ''}
+
+                                    ${noteLog.length > 0 ? `
+                                        <div class="space-y-1.5">
+                                            <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Office Notes (${noteLog.length})</div>
+                                            ${noteLog.map(n => `
+                                                <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 space-y-0.5">
+                                                    <div class="flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                                                        <span class="font-extrabold text-slate-700">${esc(n.author || 'Office Admin')}</span>
+                                                        <span>${esc(formatDateTime(n.timestamp))}</span>
+                                                    </div>
+                                                    <div>${esc(n.text)}</div>
+                                                </div>
+                                            `).join('')}
+                                        </div>
+                                    ` : ''}
+
+                                    <form onsubmit="event.preventDefault(); savePartsNote('${esc(pr.id)}');" class="flex items-center gap-2 pt-1">
+                                        <input id="parts-note-${esc(pr.id)}" type="text" placeholder="Add office note (vendor quote #, PO #, ETA)..." class="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                                        <button type="submit" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shrink-0">Add Note</button>
+                                    </form>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `}
+        `;
+    }
+
+    async function emailPartsRequest(prId) {
+        const pr = partsRequests.find(x => x.id === prId);
+        if (!pr) return;
+        const { subject, body } = buildPartsEmailPayload(pr);
+        openDispatchMailto(subject, body);
+        try {
+            await db.collection('partsRequests').doc(prId).update({
+                emailStatus: 'Sent',
+                emailedTo: DISPATCH_EMAIL,
+                emailedBy: window.currentUserProfile?.name || 'Office Admin',
+                emailedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            });
+            showToast(`Opened email to ${DISPATCH_EMAIL}.`, 'info');
+        } catch (err) {
+            console.error(err);
+        }
+    }
+
+    function copyPartsRequestSummary(prId) {
+        const pr = partsRequests.find(x => x.id === prId);
+        if (!pr) return;
+        const { subject, body } = buildPartsEmailPayload(pr);
+        copyTextToClipboard(`To: ${DISPATCH_EMAIL}\nSubject: ${subject}\n\n${body}`, 'Parts Request summary copied.');
+    }
+
+    function openPartsStatusModal(prId) {
+        const pr = partsRequests.find(x => x.id === prId);
+        if (!pr) return;
+        selectedPartsModalStatus = pr.status || 'Pending';
+
+        const body = `
+            <div class="space-y-4 text-xs">
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="font-extrabold text-slate-900">${esc(pr.siteName || pr.siteKey)} — <span class="font-mono">${esc(pr.equipmentTag)}</span></div>
+                    <div class="text-slate-600">${(pr.parts || []).length} part line(s) • ${esc(pr.approvalType || '')}</div>
+                </div>
+                <div class="space-y-2">
+                    <label class="block font-bold text-slate-700">Select New Status:</label>
+                    <div id="parts-status-choices" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        ${PARTS_STATUS_OPTIONS.map(opt => {
+                            const active = selectedPartsModalStatus === opt;
+                            return `
+                                <button type="button" onclick="selectPartsModalStatus('${esc(opt)}')" data-parts-opt="${esc(opt)}"
+                                    class="px-3.5 py-2.5 rounded-xl border text-left font-extrabold transition flex items-center justify-between ${active ? 'border-slate-900 bg-slate-900 text-white shadow-sm' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}">
+                                    <span>${esc(opt)}</span>
+                                    <i class="fa-solid ${active ? 'fa-circle-check text-emerald-400' : 'fa-regular fa-circle text-slate-300'}"></i>
+                                </button>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Optional Status Note</label>
+                    <textarea id="parts-modal-note" rows="2" placeholder="Optional note (PO #, vendor, ETA)..." class="w-full rounded-xl border border-slate-300 p-2.5"></textarea>
+                </div>
+            </div>
+        `;
+        const footer = `
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+            <button type="button" onclick="savePartsStatusFromModal('${esc(prId)}')" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold shadow-sm">Save Status</button>
+        `;
+        openModal(`Parts Request Status — ${pr.equipmentTag}`, body, footer, 'max-w-lg');
+    }
+
+    function selectPartsModalStatus(status) {
+        selectedPartsModalStatus = status;
+        document.querySelectorAll('#parts-status-choices button[data-parts-opt]').forEach(btn => {
+            const active = btn.getAttribute('data-parts-opt') === status;
+            btn.className = `px-3.5 py-2.5 rounded-xl border text-left font-extrabold transition flex items-center justify-between ${active ? 'border-slate-900 bg-slate-900 text-white shadow-sm' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`;
+            const icon = btn.querySelector('i');
+            if (icon) icon.className = `fa-solid ${active ? 'fa-circle-check text-emerald-400' : 'fa-regular fa-circle text-slate-300'}`;
+        });
+    }
+
+    async function savePartsStatusFromModal(prId) {
+        const pr = partsRequests.find(x => x.id === prId);
+        if (!pr) return;
+        const now = new Date().toISOString();
+        const author = window.currentUserProfile?.name || 'Office Admin';
+        const noteText = (document.getElementById('parts-modal-note')?.value || '').trim();
+        const existingLog = Array.isArray(pr.officeNotes) ? [...pr.officeNotes] : [];
+
+        const payload = {
+            status: selectedPartsModalStatus,
+            updatedBy: author,
+            updatedAt: now
+        };
+        if (noteText) {
+            existingLog.push({ text: `[${selectedPartsModalStatus}] ${noteText}`, author, timestamp: now });
+            payload.officeNotes = existingLog;
+        }
+
+        try {
+            await db.collection('partsRequests').doc(prId).update(payload);
+            closeModal();
+            showToast(`Parts Request marked ${selectedPartsModalStatus}.`, 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to update Parts Request.', 'error');
+        }
+    }
+
+    async function savePartsNote(prId) {
+        const inputEl = document.getElementById(`parts-note-${prId}`);
+        const text = (inputEl?.value || '').trim();
+        if (!text) return showToast('Enter a note before saving.', 'warning');
+
+        const pr = partsRequests.find(x => x.id === prId);
+        const now = new Date().toISOString();
+        const author = window.currentUserProfile?.name || 'Office Admin';
+        const updatedLog = Array.isArray(pr?.officeNotes) ? [...pr.officeNotes] : [];
+        updatedLog.push({ text, author, timestamp: now });
+
+        try {
+            await db.collection('partsRequests').doc(prId).update({
+                officeNotes: updatedLog,
+                updatedBy: author,
+                updatedAt: now
+            });
+            if (inputEl) inputEl.value = '';
+            showToast('Office note added.', 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to save note.', 'error');
+        }
+    }
+
+    /* =====================================================================
+       TAB 5: WORK ORDER REQUESTS (woRequests)
+       ===================================================================== */
+    function getWoReqStatusBadge(st) {
+        if (st === 'Closed') return 'bg-slate-200 text-slate-700';
+        if (st === 'WO Created') return 'bg-emerald-100 text-emerald-800';
+        return 'bg-amber-100 text-amber-900';
+    }
+
+    function buildWoReqEmailPayload(r) {
+        const subject = r.emailSubject || `New Work Order Request (${r.requestType || 'Repair Approved'}) — ${r.siteName || r.siteKey} — ${r.equipmentTag}`;
+        if (r.emailBody) return { subject, body: r.emailBody };
+
+        const failLines = (r.failedTasks || []).map(f =>
+            `- ${f.taskDescription || 'Failed Task'}${f.notes ? ': ' + f.notes : ''}`
+        ).join('\n');
+
+        const body = [
+            `NEW WORK ORDER REQUEST — REPAIR APPROVED`,
+            `Request Type: ${r.requestType || '—'}`,
+            `Date: ${r.dateSubmitted || formatDate(r.createdAt)}`,
+            `Technician: ${r.techName || 'Technician'}`,
+            `Original PM WO #: ${r.woNumber || '—'}`,
+            ``,
+            `SITE & CONTACT`,
+            `Site: ${r.siteName || r.siteKey}`,
+            `Contact: ${r.contactName || '—'} | ${r.contactEmail || '—'} | ${r.contactPhone || '—'}`,
+            ``,
+            `EQUIPMENT`,
+            `Tag: ${r.equipmentTag || '—'} (${r.equipmentType || '—'})`,
+            `Make / Model / Serial: ${r.make || '—'} / ${r.model || '—'} / ${r.serial || '—'}`,
+            ``,
+            `APPROVAL & SCOPE`,
+            `Approved By: ${r.approvedBy || '—'}`,
+            `Customer PO #: ${r.customerPo || 'None provided'}`,
+            `Scope / Repair Notes: ${r.scopeNotes || '—'}`,
+            failLines ? `\nFAILED PM TASK(S)\n${failLines}` : ''
+        ].filter(Boolean).join('\n');
+
+        return { subject, body };
+    }
+
+    function renderWoRequestsTab() {
+        const techOptions = getTechNameOptions(woRequests.map(r => r.techName));
+
+        const filtered = woRequests
+            .filter(r => {
+                const st = r.status || 'Pending';
+                if (woReqStatusFilter === 'Active' && st === 'Closed') return false;
+                else if (woReqStatusFilter !== 'All' && woReqStatusFilter !== 'Active' && st !== woReqStatusFilter) return false;
+                if (woReqTechFilter !== 'All' && String(r.techName || '').trim() !== woReqTechFilter) return false;
+
+                const notesText = (r.officeNotes || []).map(n => n.text).join(' ');
+                return matchesSearchQuery([
+                    r.woNumber, r.newWoNumber, r.siteName, r.siteKey, r.equipmentTag, r.equipmentType,
+                    r.requestType, r.approvedBy, r.customerPo, r.scopeNotes, r.techName, r.contactName, notesText
+                ], woReqSearch);
+            })
+            .sort((a, b) => {
+                const aCs = getCustomerAndSite(a.siteKey, a.siteName);
+                const bCs = getCustomerAndSite(b.siteKey, b.siteName);
+                if (woReqSortBy === 'customer') return aCs.customer.localeCompare(bCs.customer) || aCs.site.localeCompare(bCs.site);
+                if (woReqSortBy === 'tech') return String(a.techName || 'zzzz').localeCompare(String(b.techName || 'zzzz')) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+                if (woReqSortBy === 'newest') return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+                const aRank = WO_REQ_STATUS_RANK[a.status || 'Pending'] || 99;
+                const bRank = WO_REQ_STATUS_RANK[b.status || 'Pending'] || 99;
+                return (aRank - bRank) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+            });
+
+        return `
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                    <input id="woreq-search" type="text" value="${esc(woReqSearch)}"
+                        oninput="woReqSearch=this.value; renderQueuesPage(); refocusInput('woreq-search');"
+                        placeholder="Search site, unit, PO #, approver, WO #..."
+                        class="rounded-xl border border-slate-300 px-3 py-2 w-full sm:w-64">
+                    <select onchange="woReqStatusFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="Active" ${woReqStatusFilter === 'Active' ? 'selected' : ''}>Active (Not Closed)</option>
+                        ${WO_REQ_STATUS_OPTIONS.map(st => `<option value="${esc(st)}" ${woReqStatusFilter === st ? 'selected' : ''}>${esc(st)}</option>`).join('')}
+                        <option value="All" ${woReqStatusFilter === 'All' ? 'selected' : ''}>All Statuses</option>
+                    </select>
+                    <select onchange="woReqTechFilter=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="All" ${woReqTechFilter === 'All' ? 'selected' : ''}>All Technicians</option>
+                        ${techOptions.map(name => `<option value="${esc(name)}" ${woReqTechFilter === name ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+                    </select>
+                    <select onchange="woReqSortBy=this.value; renderQueuesPage();" class="rounded-xl border border-slate-300 px-3 py-2 bg-white font-bold">
+                        <option value="status" ${woReqSortBy === 'status' ? 'selected' : ''}>Sort: Status</option>
+                        <option value="newest" ${woReqSortBy === 'newest' ? 'selected' : ''}>Sort: Newest First</option>
+                        <option value="customer" ${woReqSortBy === 'customer' ? 'selected' : ''}>Sort: Customer Name</option>
+                        <option value="tech" ${woReqSortBy === 'tech' ? 'selected' : ''}>Sort: Technician</option>
+                    </select>
+                </div>
+                <div class="text-slate-500 font-semibold">${filtered.length} request${filtered.length === 1 ? '' : 's'}</div>
+            </div>
+
+            ${filtered.length === 0 ? `
+                <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-500">
+                    <i class="fa-solid fa-file-circle-plus text-3xl text-slate-300 mb-2"></i>
+                    <p class="text-sm font-extrabold text-slate-800">No Work Order Requests Found</p>
+                    <p class="mt-1">Approved repair and diagnostic WO requests submitted by field techs will appear here.</p>
+                </div>
+            ` : `
+                <div class="space-y-4">
+                    ${filtered.map(r => {
+                        const st = r.status || 'Pending';
+                        const isOnSite = String(r.requestType || '').toLowerCase().includes('on site');
+                        const noteLog = Array.isArray(r.officeNotes) ? r.officeNotes : [];
+
+                        return `
+                            <div class="bg-white rounded-2xl border ${st === 'Pending' ? 'border-amber-300' : 'border-slate-200'} shadow-sm overflow-hidden text-xs">
+                                <div class="p-4 sm:p-5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-start justify-between gap-3">
+                                    <div class="space-y-1.5">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${getWoReqStatusBadge(st)}">${esc(st)}</span>
+                                            <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold ${isOnSite ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">
+                                                <i class="fa-solid ${isOnSite ? 'fa-wrench' : 'fa-stethoscope'} mr-1"></i>${esc(r.requestType || 'Repair Approved')}
+                                            </span>
+                                            ${r.newWoNumber ? `<span class="px-2 py-0.5 rounded-md bg-blue-100 text-blue-900 font-mono text-[10px] font-extrabold">New WO #${esc(r.newWoNumber)}</span>` : ''}
+                                            ${r.emailStatus === 'Sent' ? `<span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold"><i class="fa-solid fa-envelope-circle-check mr-1"></i>Emailed Dispatch</span>` : ''}
+                                        </div>
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="text-sm font-extrabold text-slate-900">${esc(r.siteName || r.siteKey)}</span>
+                                            <span class="font-mono font-extrabold text-slate-900 bg-white border border-slate-200 px-2 py-0.5 rounded-md">${esc(r.equipmentTag)}</span>
+                                            ${r.woId ? `<a href="workorder.html?id=${encodeURIComponent(r.woId)}" class="font-mono font-bold text-blue-600 hover:underline">Orig PM WO #${esc(r.woNumber)}</a>` : `<span class="font-mono text-slate-500">Orig WO #${esc(r.woNumber || '—')}</span>`}
+                                        </div>
+                                        <div class="text-[11px] text-slate-500">
+                                            Submitted by <strong>${esc(r.techName || 'Technician')}</strong> on ${esc(formatDateTime(r.createdAt))}
+                                        </div>
+                                    </div>
+
+                                    <div class="flex flex-wrap items-center gap-2 shrink-0">
+                                        <button onclick="emailWoRequest('${esc(r.id)}')" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-sm">
+                                            <i class="fa-solid fa-envelope mr-1.5"></i>Email Dispatch
+                                        </button>
+                                        <button onclick="copyWoRequestEmail('${esc(r.id)}')" class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold">
+                                            <i class="fa-solid fa-copy mr-1"></i>Copy Email
+                                        </button>
+                                        <button onclick="openWoReqStatusModal('${esc(r.id)}')" class="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shadow-sm">
+                                            <i class="fa-solid fa-sliders mr-1.5"></i>Change Status
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="p-4 sm:p-5 space-y-4">
+                                    <div class="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                                        <div>
+                                            <div class="text-[10px] font-bold uppercase text-slate-400">Site Contact</div>
+                                            <div class="font-bold text-slate-900">${esc(r.contactName || '—')}</div>
+                                            <div class="text-[11px] text-slate-600">${esc(r.contactPhone || '—')}</div>
+                                            <div class="text-[11px] text-slate-500 break-all">${esc(r.contactEmail || '—')}</div>
+                                        </div>
+                                        <div>
+                                            <div class="text-[10px] font-bold uppercase text-slate-400">Unit Nameplate (${esc(r.equipmentType || 'Unit')})</div>
+                                            <div class="font-bold text-slate-900">${esc(r.make || '—')}</div>
+                                            <div class="font-mono text-[11px] text-slate-700">Mod: ${esc(r.model || '—')}</div>
+                                            <div class="font-mono text-[11px] text-slate-700">S/N: ${esc(r.serial || '—')}</div>
+                                        </div>
+                                        <div>
+                                            <div class="text-[10px] font-bold uppercase text-slate-400">Customer Approval</div>
+                                            <div class="font-bold text-slate-900">Approved By: ${esc(r.approvedBy || '—')}</div>
+                                            <div class="font-mono text-[11px] text-slate-700">PO #: ${esc(r.customerPo || 'None provided')}</div>
+                                            ${r.nameplateChangeSubmitted ? `<div class="text-[10px] text-blue-700 font-bold mt-1"><i class="fa-solid fa-code-pull-request mr-1"></i>Nameplate update sent to Change Queue</div>` : ''}
+                                        </div>
+                                    </div>
+
+                                    <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 space-y-1">
+                                        <div class="text-[10px] font-extrabold uppercase tracking-wider text-amber-800">Scope / Repair Notes</div>
+                                        <div class="whitespace-pre-line">${esc(r.scopeNotes || '—')}</div>
+                                    </div>
+
+                                    ${(r.failedTasks || []).length > 0 ? `
+                                        <div class="p-3 rounded-xl bg-rose-50/70 border border-rose-200 space-y-1">
+                                            <div class="text-[10px] font-extrabold uppercase tracking-wider text-rose-800">Failed PM Task Context</div>
+                                            ${r.failedTasks.map(f => `
+                                                <div class="text-rose-950"><strong>${esc(f.taskDescription || 'Failed Task')}</strong>${f.notes ? ` — ${esc(f.notes)}` : ''}</div>
+                                            `).join('')}
+                                        </div>
+                                    ` : ''}
+
+                                    ${noteLog.length > 0 ? `
+                                        <div class="space-y-1.5">
+                                            <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Office Notes (${noteLog.length})</div>
+                                            ${noteLog.map(n => `
+                                                <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 space-y-0.5">
+                                                    <div class="flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                                                        <span class="font-extrabold text-slate-700">${esc(n.author || 'Office Admin')}</span>
+                                                        <span>${esc(formatDateTime(n.timestamp))}</span>
+                                                    </div>
+                                                    <div>${esc(n.text)}</div>
+                                                </div>
+                                            `).join('')}
+                                        </div>
+                                    ` : ''}
+
+                                    <form onsubmit="event.preventDefault(); saveWoReqNote('${esc(r.id)}');" class="flex items-center gap-2 pt-1">
+                                        <input id="woreq-note-${esc(r.id)}" type="text" placeholder="Add office note (Spectrum WO #, dispatch update)..." class="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                                        <button type="submit" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold shrink-0">Add Note</button>
+                                    </form>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `}
+        `;
+    }
+
+    async function emailWoRequest(reqId) {
+        const r = woRequests.find(x => x.id === reqId);
+        if (!r) return;
+        const { subject, body } = buildWoReqEmailPayload(r);
+        openDispatchMailto(subject, body);
+        try {
+            await db.collection('woRequests').doc(reqId).update({
+                emailStatus: 'Sent',
+                emailedTo: DISPATCH_EMAIL,
+                emailedBy: window.currentUserProfile?.name || 'Office Admin',
+                emailedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            });
+            showToast(`Opened email to ${DISPATCH_EMAIL}.`, 'info');
+        } catch (err) {
+            console.error(err);
+        }
+    }
+
+    function copyWoRequestEmail(reqId) {
+        const r = woRequests.find(x => x.id === reqId);
+        if (!r) return;
+        const { subject, body } = buildWoReqEmailPayload(r);
+        copyTextToClipboard(`To: ${DISPATCH_EMAIL}\nSubject: ${subject}\n\n${body}`, 'Work Order Request email copied.');
+    }
+
+    function openWoReqStatusModal(reqId) {
+        const r = woRequests.find(x => x.id === reqId);
+        if (!r) return;
+        selectedWoReqModalStatus = r.status || 'Pending';
+
+        const body = `
+            <div class="space-y-4 text-xs">
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="font-extrabold text-slate-900">${esc(r.siteName || r.siteKey)} — <span class="font-mono">${esc(r.equipmentTag)}</span></div>
+                    <div class="text-slate-600">${esc(r.requestType || '')}</div>
+                </div>
+                <div class="space-y-2">
+                    <label class="block font-bold text-slate-700">Select New Status:</label>
+                    <div id="woreq-status-choices" class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        ${WO_REQ_STATUS_OPTIONS.map(opt => {
+                            const active = selectedWoReqModalStatus === opt;
+                            return `
+                                <button type="button" onclick="selectWoReqModalStatus('${esc(opt)}')" data-woreq-opt="${esc(opt)}"
+                                    class="px-3.5 py-2.5 rounded-xl border text-left font-extrabold transition flex items-center justify-between ${active ? 'border-slate-900 bg-slate-900 text-white shadow-sm' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}">
+                                    <span>${esc(opt)}</span>
+                                    <i class="fa-solid ${active ? 'fa-circle-check text-emerald-400' : 'fa-regular fa-circle text-slate-300'}"></i>
+                                </button>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">New Spectrum WO # (Optional)</label>
+                    <input id="woreq-modal-new-wo" type="text" value="${esc(r.newWoNumber || '')}" placeholder="e.g., 124501" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold">
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Optional Status Note</label>
+                    <textarea id="woreq-modal-note" rows="2" placeholder="Optional note to log with this update..." class="w-full rounded-xl border border-slate-300 p-2.5"></textarea>
+                </div>
+            </div>
+        `;
+        const footer = `
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+            <button type="button" onclick="saveWoReqStatusFromModal('${esc(reqId)}')" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold shadow-sm">Save Status</button>
+        `;
+        openModal(`WO Request Status — ${r.equipmentTag}`, body, footer, 'max-w-lg');
+    }
+
+    function selectWoReqModalStatus(status) {
+        selectedWoReqModalStatus = status;
+        document.querySelectorAll('#woreq-status-choices button[data-woreq-opt]').forEach(btn => {
+            const active = btn.getAttribute('data-woreq-opt') === status;
+            btn.className = `px-3.5 py-2.5 rounded-xl border text-left font-extrabold transition flex items-center justify-between ${active ? 'border-slate-900 bg-slate-900 text-white shadow-sm' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`;
+            const icon = btn.querySelector('i');
+            if (icon) icon.className = `fa-solid ${active ? 'fa-circle-check text-emerald-400' : 'fa-regular fa-circle text-slate-300'}`;
+        });
+    }
+
+    async function saveWoReqStatusFromModal(reqId) {
+        const r = woRequests.find(x => x.id === reqId);
+        if (!r) return;
+        const now = new Date().toISOString();
+        const author = window.currentUserProfile?.name || 'Office Admin';
+        const newWoNumber = (document.getElementById('woreq-modal-new-wo')?.value || '').trim();
+        const noteText = (document.getElementById('woreq-modal-note')?.value || '').trim();
+        const existingLog = Array.isArray(r.officeNotes) ? [...r.officeNotes] : [];
+
+        const payload = {
+            status: selectedWoReqModalStatus,
+            newWoNumber,
+            updatedBy: author,
+            updatedAt: now
+        };
+        if (noteText || (newWoNumber && newWoNumber !== (r.newWoNumber || ''))) {
+            const noteLine = [
+                `[${selectedWoReqModalStatus}]`,
+                newWoNumber ? `New WO #${newWoNumber}` : '',
+                noteText
+            ].filter(Boolean).join(' — ');
+            existingLog.push({ text: noteLine, author, timestamp: now });
+            payload.officeNotes = existingLog;
+        }
+
+        try {
+            await db.collection('woRequests').doc(reqId).update(payload);
+            closeModal();
+            showToast(`WO Request marked ${selectedWoReqModalStatus}.`, 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to update WO Request.', 'error');
+        }
+    }
+
+    async function saveWoReqNote(reqId) {
+        const inputEl = document.getElementById(`woreq-note-${reqId}`);
+        const text = (inputEl?.value || '').trim();
+        if (!text) return showToast('Enter a note before saving.', 'warning');
+
+        const r = woRequests.find(x => x.id === reqId);
+        const now = new Date().toISOString();
+        const author = window.currentUserProfile?.name || 'Office Admin';
+        const updatedLog = Array.isArray(r?.officeNotes) ? [...r.officeNotes] : [];
+        updatedLog.push({ text, author, timestamp: now });
+
+        try {
+            await db.collection('woRequests').doc(reqId).update({
+                officeNotes: updatedLog,
+                updatedBy: author,
+                updatedAt: now
+            });
+            if (inputEl) inputEl.value = '';
+            showToast('Office note added.', 'success');
+        } catch (err) {
+            showToast(err.message || 'Failed to save note.', 'error');
+        }
     }
 </script>
 </body>

@@ -93,7 +93,7 @@ function getTaskCardType(item) {
         if ((mode === 'Grouped' || mode === 'Combined_Checkbox') && subTasks.length > 0) {
             return 'combined';
         }
-        if (mode === 'Combustion_Analysis' || /combustion/i.test(matchText)) return 'combustion';
+        if (mode === 'Combustion_Analysis' || mode === 'Combustion' || /combustion\s*(efficiency|analysis|test)/i.test(matchText)) return 'combustion';
         if (/\b(voltage|volts?)\b/i.test(matchText)) return 'voltage';
         if (/\b(amperage|amp\s*draw|amps?)\b/i.test(matchText)) return 'amperage';
         if (/\b(fuel\s*type|type\s+of\s+fuel|fuel\s*source)\b/i.test(matchText)) return 'fuel';
@@ -417,7 +417,7 @@ function getTaskCardType(item) {
     }
 
     function isTaskPhotoAlwaysRequired(item, type) {
-        return type === 'combustion' || String(item?.Requires_Photo_Always || '').toLowerCase() === 'yes';
+        return String(item?.Requires_Photo_Always || '').toLowerCase() === 'yes';
     }
 
     function getResponseButtonActiveClass(opt, item) {

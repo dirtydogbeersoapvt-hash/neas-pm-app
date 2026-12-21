@@ -28,15 +28,9 @@ const COMPANY_INFO = {
 const STORAGE_USER_KEY = 'neas_pm_user_id';
 window.currentUserProfile = null;
 
-function getCompanyLogoSvg(cls = 'w-10 h-10') {
-    return `
-        <svg class="${cls}" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="NEAS Logo">
-            <rect width="64" height="64" rx="14" fill="#B91C1C"/>
-            <path d="M16 44V20H22.5L34 36.2V20H40V44H33.8L22 27.4V44H16Z" fill="#FFFFFF"/>
-            <path d="M44 20H50V44H44V20Z" fill="#FCA5A5"/>
-            <circle cx="47" cy="14" r="3" fill="#FFFFFF"/>
-        </svg>
-    `;
+function getCompanyLogoSvg(cls = 'h-10') {
+    const heightOnly = String(cls || 'h-10').replace(/\bw-\S+/g, '').trim() || 'h-10';
+    return `<img src="NE_Air_Logo_red_white-1 (1).svg" alt="${esc(COMPANY_INFO.name)} Logo" class="${heightOnly} w-auto max-w-full object-contain">`;
 }
 
 /* =========================================================================
@@ -558,13 +552,12 @@ function renderAppShell({ activePage, title, subtitle, adminOnly, onReady }) {
             <div id="mobile-sidebar-overlay" onclick="toggleMobileSidebar(false)" class="hidden fixed inset-0 bg-slate-950/50 z-40 lg:hidden"></div>
 
             <aside id="app-sidebar" class="fixed lg:sticky top-0 left-0 z-50 h-screen w-64 shrink-0 bg-slate-900 text-white flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-200">
-                <div class="p-4 border-b border-slate-800 flex items-center justify-between gap-2">
-                    <a href="index.html" class="flex items-center gap-2.5 min-w-0">
-                        ${getCompanyLogoSvg('w-9 h-9 shrink-0')}
-                        <div class="min-w-0">
-                            <div class="text-xs font-extrabold tracking-tight truncate">${esc(COMPANY_INFO.name)}</div>
-                            <div class="text-[10px] font-bold uppercase tracking-wider text-red-400">PM Service Portal</div>
+                <div class="p-4 border-b border-slate-800 flex items-start justify-between gap-2">
+                    <a href="index.html" class="flex flex-col items-start gap-1.5 min-w-0">
+                        <div class="bg-white rounded-lg px-2.5 py-1.5 inline-flex items-center">
+                            ${getCompanyLogoSvg('h-8')}
                         </div>
+                        <div class="text-[10px] font-bold uppercase tracking-wider text-red-400">PM Service Portal</div>
                     </a>
                     <button onclick="toggleMobileSidebar(false)" class="lg:hidden p-1.5 text-slate-400 hover:text-white">
                         <i class="fa-solid fa-xmark text-base"></i>

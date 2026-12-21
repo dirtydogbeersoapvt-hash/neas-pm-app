@@ -552,14 +552,11 @@ function renderAppShell({ activePage, title, subtitle, adminOnly, onReady }) {
             <div id="mobile-sidebar-overlay" onclick="toggleMobileSidebar(false)" class="hidden fixed inset-0 bg-slate-950/50 z-40 lg:hidden"></div>
 
             <aside id="app-sidebar" class="fixed lg:sticky top-0 left-0 z-50 h-screen w-64 shrink-0 bg-slate-900 text-white flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-200">
-                <div class="p-4 border-b border-slate-800 flex items-start justify-between gap-2">
-                    <a href="index.html" class="flex flex-col items-start gap-1.5 min-w-0">
-                        <div class="bg-white rounded-lg px-2.5 py-1.5 inline-flex items-center">
-                            ${getCompanyLogoSvg('h-8')}
-                        </div>
-                        <div class="text-[10px] font-bold uppercase tracking-wider text-red-400">PM Service Portal</div>
+                <div class="p-4 border-b border-slate-800 flex items-center justify-between gap-2">
+                    <a href="index.html" class="block flex-1 min-w-0">
+                        ${getCompanyLogoSvg('max-h-20 object-left')}
                     </a>
-                    <button onclick="toggleMobileSidebar(false)" class="lg:hidden p-1.5 text-slate-400 hover:text-white">
+                    <button onclick="toggleMobileSidebar(false)" class="lg:hidden p-1.5 text-slate-400 hover:text-white shrink-0">
                         <i class="fa-solid fa-xmark text-base"></i>
                     </button>
                 </div>

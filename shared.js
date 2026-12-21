@@ -413,8 +413,10 @@ function renderPinLoginScreen(onSuccess) {
     document.body.innerHTML = `
         <div class="min-h-screen bg-slate-900 flex items-center justify-center p-4">
             <div class="w-full max-w-sm bg-white rounded-3xl shadow-2xl p-6 sm:p-8 space-y-6">
-                <div class="flex flex-col items-center text-center space-y-3">
-                    ${getCompanyLogoSvg('w-16 h-16')}
+                <div class="flex flex-col items-center text-center space-y-4">
+                    <div class="w-full bg-slate-900 rounded-2xl px-5 py-4 flex items-center justify-center">
+                        ${getCompanyLogoSvg('h-16')}
+                    </div>
                     <h1 class="text-xl font-extrabold text-slate-900 tracking-tight">NEAS PM Service Portal</h1>
                 </div>
 

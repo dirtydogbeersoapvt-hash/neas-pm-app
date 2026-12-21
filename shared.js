@@ -419,22 +419,30 @@ function renderPinLoginScreen(onSuccess) {
     document.body.innerHTML = `
         <div class="min-h-screen bg-slate-900 flex items-center justify-center p-4">
             <div class="w-full max-w-sm bg-white rounded-3xl shadow-2xl p-6 sm:p-8 space-y-6">
-                <div class="flex flex-col items-center text-center space-y-2">
-                    ${getCompanyLogoSvg('w-14 h-14')}
-                    <h1 class="text-lg font-extrabold text-slate-900">${esc(COMPANY_INFO.name)}</h1>
-                    <p class="text-xs text-slate-500">Preventive Maintenance Portal — Enter your PIN</p>
+                <div class="flex flex-col items-center text-center space-y-3">
+                    ${getCompanyLogoSvg('w-16 h-16')}
+                    <h1 class="text-xl font-extrabold text-slate-900 tracking-tight">NEAS PM Service Portal</h1>
                 </div>
 
-                <form id="pin-login-form" class="space-y-4">
+                <div id="portal-landing-actions">
+                    <button type="button" id="show-pin-login-btn" class="w-full py-3.5 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-sm font-extrabold shadow-sm transition">
+                        Log In
+                    </button>
+                </div>
+
+                <form id="pin-login-form" class="hidden space-y-4">
                     <div>
                         <label class="block text-xs font-bold text-slate-700 mb-1.5">Team PIN (4–6 digits)</label>
-                        <input id="pin-input" type="password" inputmode="numeric" maxlength="6" autocomplete="off" autofocus
+                        <input id="pin-input" type="password" inputmode="numeric" maxlength="6" autocomplete="off"
                             placeholder="••••"
                             class="w-full text-center tracking-[0.5em] text-xl font-mono font-extrabold rounded-2xl border border-slate-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-red-500">
                     </div>
                     <div id="pin-error" class="hidden text-xs font-bold text-rose-600 text-center"></div>
                     <button type="submit" id="pin-submit-btn" class="w-full py-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-sm font-extrabold shadow-sm transition">
                         Sign In
+                    </button>
+                    <button type="button" id="cancel-pin-login-btn" class="w-full py-2 text-xs font-bold text-slate-500 hover:text-slate-800 transition">
+                        Back
                     </button>
                 </form>
 
@@ -450,6 +458,24 @@ function renderPinLoginScreen(onSuccess) {
         </div>
         <div id="toast-container" class="fixed top-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] pointer-events-none"></div>
     `;
+
+    const landingActions = document.getElementById('portal-landing-actions');
+    const pinForm = document.getElementById('pin-login-form');
+    const pinInput = document.getElementById('pin-input');
+    const pinError = document.getElementById('pin-error');
+
+    document.getElementById('show-pin-login-btn')?.addEventListener('click', () => {
+        landingActions?.classList.add('hidden');
+        pinForm?.classList.remove('hidden');
+        pinInput?.focus();
+    });
+
+    document.getElementById('cancel-pin-login-btn')?.addEventListener('click', () => {
+        pinForm?.classList.add('hidden');
+        landingActions?.classList.remove('hidden');
+        if (pinInput) pinInput.value = '';
+        pinError?.classList.add('hidden');
+    });
 
     db.collection('users').limit(1).get().then((snap) => {
         if (snap.empty) {

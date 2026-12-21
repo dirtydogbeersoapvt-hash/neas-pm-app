@@ -377,23 +377,23 @@ function subscribeSidebarBadges() {
             setSidebarBadge('nav-badge-changes', pendingCount);
         }, (err) => console.error(err));
 
-        db.collection('partsRequests').onSnapshot((snap) => {
-            const openCount = snap.docs
-                .map(d => d.data())
-                .filter(p => {
-                    const st = p.status || 'Pending';
-                    return st !== 'Received / Complete' && st !== 'Cancelled';
-                }).length;
-            setSidebarBadge('nav-badge-parts', openCount);
-        }, (err) => console.error(err));
+        // Parts Queue sidebar badge
+db.collection('partsRequests').onSnapshot((snap) => {
+    const count = snap.docs.filter(d => {
+        const st = String(d.data()?.status || 'Pending').trim().toLowerCase();
+        return st !== 'closed';
+    }).length;
+    // update your parts badge element with `count` (and hide it when count === 0)
+});
 
-        db.collection('woRequests').onSnapshot((snap) => {
-            const openCount = snap.docs
-                .map(d => d.data())
-                .filter(r => {
-                    const st = r.status || 'Pending';
-                    return st !== 'WO Created' && st !== 'Completed' && st !== 'Cancelled';
-                }).length;
+// WO Requests sidebar badge
+db.collection('woRequests').onSnapshot((snap) => {
+    const count = snap.docs.filter(d => {
+        const st = String(d.data()?.status || 'Pending').trim().toLowerCase();
+        return st !== 'closed';
+    }).length;
+    // update your woRequests badge element with `count` (and hide it when count === 0)
+});
             setSidebarBadge('nav-badge-worequests', openCount);
         }, (err) => console.error(err));
     }

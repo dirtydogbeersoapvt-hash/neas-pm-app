@@ -241,10 +241,18 @@ function getTaskCardType(item) {
             headerSub.textContent = subParts.join(' • ');
         }
         document.title = `${localUnit.equipmentTag} — WO #${currentWo.woNumber}`;
-        const filtersText = [
-            formatPair(eq.Filter_1_Size_Type || eq.Filter_Size, eq.Filter_1_Qty || eq.Filter_Qty),
-            formatPair(eq.Filter_2_Size_Type, eq.Filter_2_Qty)
-        ].filter(Boolean).join(', ');
+        const filtersText = (Array.isArray(eq.filters) && eq.filters.length > 0)
+            ? eq.filters.map(f => formatPair([f.size, f.type || 'MERV 8'].filter(Boolean).join(' '), f.qty)).filter(Boolean).join(', ')
+            : [
+                formatPair(eq.Filter_1_Size_Type || eq.Filter_Size, eq.Filter_1_Qty || eq.Filter_Qty),
+                formatPair(eq.Filter_2_Size_Type, eq.Filter_2_Qty)
+            ].filter(Boolean).join(', ');
+        const beltsText = (Array.isArray(eq.belts) && eq.belts.length > 0)
+            ? eq.belts.map(b => formatPair(b.size, b.qty)).filter(Boolean).join(', ')
+            : [
+                formatPair(eq.Belt_1_Size || eq.Belt_Size, eq.Belt_1_Qty || eq.Belt_Qty),
+                formatPair(eq.Belt_2_Size, eq.Belt_2_Qty)
+            ].filter(Boolean).join(', ');
         const beltsText = [
             formatPair(eq.Belt_1_Size || eq.Belt_Size, eq.Belt_1_Qty || eq.Belt_Qty),
             formatPair(eq.Belt_2_Size, eq.Belt_2_Qty)
@@ -302,7 +310,8 @@ function getTaskCardType(item) {
                             <div class="flex flex-wrap items-center gap-2">
                                 <h2 class="font-mono text-xl font-extrabold text-slate-900">${esc(localUnit.equipmentTag)}</h2>
                                 <span class="px-2.5 py-0.5 rounded-md bg-blue-100 text-blue-800 text-xs font-bold">${esc(localUnit.equipmentType)}</span>
-                                ${localUnit.completed ? '<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold"><i class="fa-solid fa-check mr-1"></i>Completed</span>' : ''}
+                                ${eq.isRackSystem ? '<span class="px-2.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-xs font-bold">Rack</span>' : ''}
+                                ${localUnit.completed ? '<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold"><i class="fa-solid fa-check mr-1"></i>Completed</span>' : ''}}
                             </div>
                             <p class="text-xs font-bold text-slate-600">${esc(currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey)}</p>
                             <p class="text-[11px] text-slate-500">
@@ -322,10 +331,11 @@ function getTaskCardType(item) {
                     </button>
                 </div>
 
-                ${(filtersText || beltsText || eq.Refrigerant_Type || eq.Fuel_Source || eq.Additional_Materials_Required) ? `
+                ${(filtersText || beltsText || eq.Filter_Belt_Notes || eq.Refrigerant_Type || eq.Fuel_Source || eq.Additional_Materials_Required) ? `
                     <div class="pt-3 border-t border-slate-100 flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-slate-600">
                         ${filtersText ? `<span><strong class="text-slate-800">Filters:</strong> ${esc(filtersText)}</span>` : ''}
                         ${beltsText ? `<span><strong class="text-slate-800">Belts:</strong> ${esc(beltsText)}</span>` : ''}
+                        ${eq.Filter_Belt_Notes ? `<span><strong class="text-slate-800">Filter/Belt Notes:</strong> ${esc(eq.Filter_Belt_Notes)}</span>` : ''}
                         ${eq.Refrigerant_Type ? `<span><strong class="text-slate-800">Refrigerant:</strong> ${esc(eq.Refrigerant_Type)}</span>` : ''}
                         ${eq.Fuel_Source ? `<span><strong class="text-slate-800">Fuel:</strong> ${esc(eq.Fuel_Source)}</span>` : ''}
                         ${eq.Additional_Materials_Required ? `<span><strong class="text-slate-800">Additional Materials:</strong> ${esc(eq.Additional_Materials_Required)}</span>` : ''}
@@ -536,8 +546,13 @@ function getTaskCardType(item) {
         return /\boil\b/i.test(currentEquipment?.Fuel_Source || '');
     }
 
+    function isTaskHiddenByComponent(item) {
+        return Boolean(currentEquipment?.isRackSystem) && normalizeType(item?.Component || item?.component) === 'condenser';
+    }
+
     function renderTaskCard(item, idx) {
         if (item.isOil && !isOilFuelSelected()) return '';
+        if (isTaskHiddenByComponent(item)) return '';
         const type = getTaskCardType(item);
         const errMsg = validationErrors.get(item.id) || '';
         const normStatus = normalizeType(item.status);
@@ -830,6 +845,7 @@ function getTaskCardType(item) {
                     <div class="space-y-1 flex-1 min-w-[200px]">
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="text-sm font-extrabold text-slate-900">${esc(item.Task_Description)}</span>
+                            ${item.Component ? `<span class="px-2 py-0.5 rounded-md bg-cyan-100 text-cyan-800 text-[10px] font-extrabold">${esc(item.Component)}</span>` : ''}
                             ${showOilBadge ? '<span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">Oil</span>' : ''}
                             ${photoAlways ? '<span class="px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-[10px] font-bold">Photo Required</span>' : ''}
                         </div>
@@ -1081,6 +1097,7 @@ function getTaskCardType(item) {
 
         localUnit.checklist.forEach(item => {
             if (item.isOil && !oilSelected) return;
+            if (isTaskHiddenByComponent(item)) return;
             const type = getTaskCardType(item);
             const st = item.status || '';
 
@@ -1232,6 +1249,7 @@ function getTaskCardType(item) {
        const oilSelected = isOilFuelSelected();
         localUnit.checklist.forEach(item => {
             if (item.isOil && !oilSelected) return;
+            if (isTaskHiddenByComponent(item)) return;
             if (isTaskFailTriggered(item)) {
                 failCount++;
                 const defDocId = `${currentWo.id}__${localUnit.eqId}__${item.id}`.replace(/[\/\\.#$\[\]\s]+/g, '_').slice(0, 120);
@@ -1432,6 +1450,7 @@ function getTaskCardType(item) {
         const oilSelected = typeof isOilFuelSelected === 'function' ? isOilFuelSelected() : true;
         return (localUnit?.checklist || []).filter(item => {
             if (item.isOil && !oilSelected) return false;
+            if (isTaskHiddenByComponent(item)) return false;
             return isTaskFailTriggered(item);
         });
     }

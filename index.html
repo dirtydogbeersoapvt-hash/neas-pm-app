@@ -177,7 +177,8 @@
             const techNames = getWoTechNames(wo);
             return matchesSearchQuery([
                 wo.woNumber, wo.siteKey, site?.Customer_Name, site?.Site_Name,
-                site?.Site_Address, (wo.inspectionTypes || []).join(' '), techNames, wo.status
+                formatSiteAddress(site), getSeasonalInspectionLabel(wo.completedDate || wo.scheduledDate),
+                (wo.inspectionTypes || []).join(' '), techNames, wo.status
             ], woSearch);
         }));
 
@@ -247,6 +248,7 @@
                         const failCount = units.reduce((sum, u) => sum + (u.checklist || []).filter(c => isChecklistItemFail(c)).length, 0);
                         const techNames = getWoTechNames(wo) || 'Unassigned';
                         const deletable = canDeleteWo(wo);
+                        const seasonalLabel = getSeasonalInspectionLabel(wo.completedDate || wo.scheduledDate);
 
                         return `
                             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:border-slate-300 transition text-xs">
@@ -254,6 +256,7 @@
                                     <div class="flex flex-wrap items-center gap-2">
                                         <a href="workorder.html?id=${encodeURIComponent(wo.id)}" class="font-mono text-base font-extrabold text-blue-600 hover:underline">WO #${esc(wo.woNumber)}</a>
                                         <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${getStatusBadgeClass(wo.status)}">${esc(wo.status)}</span>
+                                        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800">${esc(seasonalLabel)}</span>
                                         ${failCount > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${failCount} Fail</span>` : ''}
                                     </div>
                                     <div class="text-sm font-extrabold text-slate-900 truncate">${esc(site ? `${site.Customer_Name} — ${site.Site_Name}` : wo.siteKey)}</div>
@@ -455,8 +458,10 @@
         const raw = getRawTasksForEquipment(eq);
         const normSelected = visitTypesArr.map(v => normalizeType(v));
 
+        const isRack = Boolean(eq.isRackSystem);
         return raw
             .filter(t => {
+                if (isRack && normalizeType(t.Component || t.component) === 'condenser') return false;
                 const visitList = getTaskVisitListNorm(t);
                 const visitIsAll = visitList.includes('all');
                 const matchesVisit = visitIsAll || visitList.some(v => normSelected.includes(v));
@@ -499,9 +504,10 @@
             const responseOpts = String(t.Response_Options || '').trim();
             const requireNotesOn = String(t.Require_Notes_On || '').trim();
             const triggerFailOn = String(t.Trigger_Fail_On || '').trim();
+            const component = String(t.Component || t.component || '').trim();
 
             if (isGroupedMode) {
-                const bucketKey = `${sortOrder}__${isOil ? 'oil' : 'std'}`;
+                const bucketKey = `${sortOrder}__${isOil ? 'oil' : 'std'}__${normalizeType(component)}`;
                 if (!combinedBuckets.has(bucketKey)) {
                     const headerTitle = sortOrder === 1
                         ? (isOil ? 'General Inspection — Oil' : 'General Inspection')
@@ -512,6 +518,7 @@
                         Task_Order: sortOrder,
                         csvOrder: Number.isFinite(Number(t.csvOrder)) ? Number(t.csvOrder) : null,
                         Visit_Type: t.Visit_Types || t.Visit_Type || '',
+                        Component: component,
                         Task_Group_Mode: mode,
                         Task_Description: headerTitle,
                         isOil,
@@ -549,6 +556,7 @@
                     Task_Order: sortOrder,
                     csvOrder: Number.isFinite(Number(t.csvOrder)) ? Number(t.csvOrder) : null,
                     Visit_Type: t.Visit_Types || t.Visit_Type || '',
+                    Component: component,
                     Task_Group_Mode: mode,
                     Task_Description: cleanDesc,
                     isOil,
@@ -599,7 +607,7 @@
             }
         });
         const list = Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
-        return list.length > 0 ? list : ['Cooling', 'Heating', 'Filter Change'];
+        return list.length > 0 ? list : [...MASTER_VISIT_TYPES];
     }
 
     function openNewWoModal() {
@@ -663,12 +671,18 @@
         const bodyEl = document.getElementById('modal-body');
         if (!bodyEl) return;
 
-        const activeSites = sites.filter(s => (s.Contract_Status || 'Active') === 'Active');
+        const activeSites = sites.filter(s => String(s.Contract_Status || 'Active').trim().toLowerCase() !== 'inactive');
         const filteredSites = activeSites.filter(s => matchesSearchQuery([
-            s.Customer_Name, s.Site_Name, s.Customer_Code, s.Site_Code, s.siteKey, s.Site_Address
+            s.Customer_Name, s.Site_Name, s.Customer_Code, s.Site_Code, s.siteKey, formatSiteAddress(s)
         ], newWoSiteSearch));
 
-        const visitOptions = getAvailableVisitTypes();
+        const selectedSiteForVisits = newWoSiteKey ? getSiteByKey(newWoSiteKey) : null;
+        const contractVisitTypes = selectedSiteForVisits
+            ? (Array.isArray(selectedSiteForVisits.visitTypes) && selectedSiteForVisits.visitTypes.length
+                ? selectedSiteForVisits.visitTypes
+                : splitSemicolonList(selectedSiteForVisits.Visit_Types))
+            : [];
+        const visitOptions = contractVisitTypes.length > 0 ? contractVisitTypes : getAvailableVisitTypes();
         const fieldTechs = users
             .filter(u => u.role === 'Field Technician' && (u.status || 'Active') !== 'Inactive')
             .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));

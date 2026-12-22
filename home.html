@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Home — NEAS PM Service Portal</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+    <script src="shared.js"></script>
+</head>
+<body class="bg-slate-100 text-slate-900">
+    <script>
+        function buildHomeCard({ href, icon, iconBg, title, description, badgeId, badgeCls }) {
+            return `
+                <a href="${href}" class="group bg-white rounded-2xl border border-slate-200 p-5 shadow-xs hover:shadow-md hover:border-red-300 transition flex items-start gap-4">
+                    <div class="w-12 h-12 rounded-2xl ${iconBg} flex items-center justify-center shrink-0 text-lg shadow-xs group-hover:scale-105 transition">
+                        <i class="fa-solid ${icon}"></i>
+                    </div>
+                    <div class="flex-1 min-w-0">
+                        <div class="flex items-center justify-between gap-2">
+                            <h3 class="text-sm font-extrabold text-slate-900 group-hover:text-red-600 transition truncate">${esc(title)}</h3>
+                            ${badgeId ? `<span id="${badgeId}" class="hidden px-2.5 py-0.5 rounded-full text-[11px] font-extrabold leading-none ${badgeCls}"></span>` : ''}
+                        </div>
+                        <p class="text-xs text-slate-500 mt-1 leading-relaxed">${esc(description)}</p>
+                    </div>
+                </a>
+            `;
+        }
+
+        function renderHomeScreen() {
+            const main = document.getElementById('main-content');
+            const user = window.currentUserProfile || {};
+            const admin = isAdmin();
+            const todayFormatted = new Date().toLocaleDateString('en-US', {
+                weekday: 'long',
+                month: 'long',
+                day: 'numeric',
+                year: 'numeric'
+            });
+
+            const operationsCards = [
+                buildHomeCard({
+                    href: 'index.html',
+                    icon: 'fa-clipboard-list',
+                    iconBg: 'bg-blue-600 text-white',
+                    title: 'Work Orders',
+                    description: admin
+                        ? 'Create, assign, and track preventative maintenance work orders.'
+                        : 'View your assigned work orders and complete unit inspections.',
+                    badgeId: 'home-badge-wo',
+                    badgeCls: 'bg-blue-500 text-white'
+                }),
+                buildHomeCard({
+                    href: 'queues.html#deficiencies',
+                    icon: 'fa-triangle-exclamation',
+                    iconBg: 'bg-rose-600 text-white',
+                    title: 'Fail Queue',
+                    description: admin
+                        ? 'Review open deficiencies, quotes, and follow-up repairs.'
+                        : 'Track failed inspection items and open deficiencies.',
+                    badgeId: 'home-badge-fail',
+                    badgeCls: 'bg-rose-500 text-white'
+                })
+            ];
+
+            if (admin) {
+                operationsCards.splice(1, 0,
+                    buildHomeCard({
+                        href: 'sites.html',
+                        icon: 'fa-building',
+                        iconBg: 'bg-slate-900 text-white',
+                        title: 'Sites & Contracts',
+                        description: 'Manage customer sites, contacts, contract schedules, and equipment.'
+                    }),
+                    buildHomeCard({
+                        href: 'queues.html#review',
+                        icon: 'fa-file-pdf',
+                        iconBg: 'bg-amber-500 text-white',
+                        title: 'Office Review',
+                        description: 'Approve completed work orders and generate customer PDF reports.',
+                        badgeId: 'home-badge-review',
+                        badgeCls: 'bg-amber-400 text-slate-950'
+                    }),
+                    buildHomeCard({
+                        href: 'queues.html#changes',
+                        icon: 'fa-code-pull-request',
+                        iconBg: 'bg-sky-600 text-white',
+                        title: 'Change Queue',
+                        description: 'Approve field-submitted equipment updates and filter/belt changes.',
+                        badgeId: 'home-badge-changes',
+                        badgeCls: 'bg-sky-400 text-slate-950'
+                    }),
+                    buildHomeCard({
+                        href: 'queues.html#parts',
+                        icon: 'fa-gears',
+                        iconBg: 'bg-indigo-600 text-white',
+                        title: 'Parts Queue',
+                        description: 'Review and process technician parts requests.',
+                        badgeId: 'home-badge-parts',
+                        badgeCls: 'bg-indigo-400 text-slate-950'
+                    }),
+                    buildHomeCard({
+                        href: 'queues.html#worequests',
+                        icon: 'fa-file-circle-plus',
+                        iconBg: 'bg-emerald-600 text-white',
+                        title: 'WO Requests',
+                        description: 'Manage follow-up and unscheduled work order requests.',
+                        badgeId: 'home-badge-worequests',
+                        badgeCls: 'bg-amber-400 text-slate-950'
+                    })
+                );
+            }
+
+            const adminSection = admin ? `
+                <section class="space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Administration</h2>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        ${buildHomeCard({
+                            href: 'admin.html#users',
+                            icon: 'fa-users-gear',
+                            iconBg: 'bg-slate-700 text-white',
+                            title: 'Team & Roles',
+                            description: 'Add technicians or office admins, reset PINs, and manage access.'
+                        })}
+                        ${buildHomeCard({
+                            href: 'admin.html#tasks',
+                            icon: 'fa-list-check',
+                            iconBg: 'bg-slate-700 text-white',
+                            title: 'Task Matrix',
+                            description: 'Configure master PM tasks by equipment type, visit type, and component.'
+                        })}
+                        ${buildHomeCard({
+                            href: 'admin.html#import',
+                            icon: 'fa-file-csv',
+                            iconBg: 'bg-slate-700 text-white',
+                            title: 'CSV Import & Backup',
+                            description: 'Bulk import contracts, equipment, or tasks and export cloud backups.'
+                        })}
+                    </div>
+                </section>
+            ` : '';
+
+            main.innerHTML = `
+                <div class="bg-slate-900 text-white rounded-3xl p-6 sm:p-7 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div class="space-y-1">
+                        <div class="text-[11px] font-bold uppercase tracking-wider text-red-400">${esc(todayFormatted)}</div>
+                        <h2 class="text-xl sm:text-2xl font-extrabold tracking-tight">Welcome back, ${esc(user.name || 'Team Member')}</h2>
+                        <p class="text-xs text-slate-300">Signed in as <span class="font-bold text-white">${esc(user.role || '')}</span>. Choose a workspace below to get started.</p>
+                    </div>
+                    <a href="index.html" class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold shadow-sm transition shrink-0">
+                        <i class="fa-solid fa-clipboard-list"></i>
+                        <span>Open Work Orders</span>
+                    </a>
+                </div>
+
+                <section class="space-y-3">
+                    <h2 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Operations</h2>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        ${operationsCards.join('')}
+                    </div>
+                </section>
+
+                ${adminSection}
+            `;
+        }
+
+        initPage({
+            activePage: 'home',
+            title: 'Home',
+            subtitle: 'NEAS PM Service Portal',
+            adminOnly: false,
+            onReady: renderHomeScreen
+        });
+    </script>
+</body>
+</html>

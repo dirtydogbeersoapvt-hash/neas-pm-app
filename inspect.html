@@ -81,7 +81,7 @@
         }
     });
 
-function getTaskCardType(item) {
+    function getTaskCardType(item) {
         if (!item) return 'standard';
         const mode = item.Task_Group_Mode || 'Combined_Checkbox';
         const desc = String(item.Task_Description || '');
@@ -253,10 +253,6 @@ function getTaskCardType(item) {
                 formatPair(eq.Belt_1_Size || eq.Belt_Size, eq.Belt_1_Qty || eq.Belt_Qty),
                 formatPair(eq.Belt_2_Size, eq.Belt_2_Qty)
             ].filter(Boolean).join(', ');
-        const beltsText = [
-            formatPair(eq.Belt_1_Size || eq.Belt_Size, eq.Belt_1_Qty || eq.Belt_Qty),
-            formatPair(eq.Belt_2_Size, eq.Belt_2_Qty)
-        ].filter(Boolean).join(', ');
 
         main.innerHTML = `
             <div class="flex flex-wrap items-center justify-between gap-3">
@@ -311,7 +307,7 @@ function getTaskCardType(item) {
                                 <h2 class="font-mono text-xl font-extrabold text-slate-900">${esc(localUnit.equipmentTag)}</h2>
                                 <span class="px-2.5 py-0.5 rounded-md bg-blue-100 text-blue-800 text-xs font-bold">${esc(localUnit.equipmentType)}</span>
                                 ${eq.isRackSystem ? '<span class="px-2.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-xs font-bold">Rack</span>' : ''}
-                                ${localUnit.completed ? '<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold"><i class="fa-solid fa-check mr-1"></i>Completed</span>' : ''}}
+                                ${localUnit.completed ? '<span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold"><i class="fa-solid fa-check mr-1"></i>Completed</span>' : ''}
                             </div>
                             <p class="text-xs font-bold text-slate-600">${esc(currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey)}</p>
                             <p class="text-[11px] text-slate-500">
@@ -537,7 +533,7 @@ function getTaskCardType(item) {
         `;
     }
 
-   function isOilFuelSelected() {
+    function isOilFuelSelected() {
         const list = localUnit?.checklist || [];
         const fuelTask = list.find(c => getTaskCardType(c) === 'fuel');
         if (fuelTask) {
@@ -992,7 +988,7 @@ function getTaskCardType(item) {
         if (rerender) renderInspectPage();
     }
 
-   function toggleCombustionManual(idx) {
+    function toggleCombustionManual(idx) {
         const item = localUnit.checklist[idx];
         if (!item) return;
         const r = item.readings || {};
@@ -1246,7 +1242,7 @@ function getTaskCardType(item) {
         const batch = db.batch();
         let failCount = 0;
 
-       const oilSelected = isOilFuelSelected();
+        const oilSelected = isOilFuelSelected();
         localUnit.checklist.forEach(item => {
             if (item.isOil && !oilSelected) return;
             if (isTaskHiddenByComponent(item)) return;
@@ -1298,11 +1294,11 @@ function getTaskCardType(item) {
 
         showToast(`${localUnit.equipmentTag} inspection completed!`, 'success');
         const failedItems = getVisibleFailedTasks();
-            if (failedItems.length > 0) {
-                openPostInspectionNextStepsModal(failedItems);
-            } else {
-                window.location.href = `workorder.html?id=${encodeURIComponent(currentWo.id)}`;
-            }
+        if (failedItems.length > 0) {
+            openPostInspectionNextStepsModal(failedItems);
+        } else {
+            window.location.href = `workorder.html?id=${encodeURIComponent(currentWo.id)}`;
+        }
     }
 
     /* =====================================================================
@@ -1439,7 +1435,8 @@ function getTaskCardType(item) {
             showToast(err.message || 'Failed to submit equipment change.', 'error');
         }
     }
-/* =====================================================================
+
+    /* =====================================================================
        POST-INSPECTION NEXT STEPS: PARTS REQUEST & NEW WORK ORDER REQUEST
        ===================================================================== */
     let _postInspectionFails = [];
@@ -1461,9 +1458,9 @@ function getTaskCardType(item) {
         const user = window.currentUserProfile || {};
 
         const siteName = [s.Customer_Name, s.Site_Name].filter(Boolean).join(' — ') || currentWo?.siteKey || '';
-        const contactName = s.Site_Contact || s.Contact_Name || s.Primary_Contact || s.Contact || '';
-        const contactEmail = s.Contact_Email || s.Site_Email || s.Email || '';
-        const contactPhone = s.Contact_Phone || s.Site_Phone || s.Phone || s.Phone_Number || '';
+        const contactName = s.Site_Contact || s.Contact_Name || s.Primary_Contact_Name || s.Primary_Contact || s.Contact || '';
+        const contactEmail = s.Contact_Email || s.Primary_Contact_Email || s.Site_Email || s.Email || '';
+        const contactPhone = s.Contact_Phone || s.Primary_Contact_Phone || s.Site_Phone || s.Phone || s.Phone_Number || '';
 
         const make = eq.Make || eq.Manufacturer || '';
         const model = eq.Model || eq.Model_Number || '';
@@ -1540,7 +1537,6 @@ function getTaskCardType(item) {
             createdAt: now
         });
 
-        // Keep local copy updated so a second form in the same session reflects the new values
         if (currentEquipment) {
             currentEquipment.Make = newMake;
             currentEquipment.Model = newModel;

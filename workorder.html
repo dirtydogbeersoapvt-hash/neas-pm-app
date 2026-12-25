@@ -216,6 +216,35 @@
         );
     }
 
+    function openSiteContactsModal() {
+        const contacts = getSiteContacts(currentSite);
+        if (contacts.length === 0) return;
+
+        const body = `
+            <div class="space-y-3 text-xs">
+                ${contacts.map((c, idx) => {
+                    const tel = buildTelHref(c.phone);
+                    return `
+                        <div class="p-3.5 rounded-xl border ${idx === 0 ? 'border-blue-200 bg-blue-50/50' : 'border-slate-200 bg-slate-50'} space-y-1">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="font-extrabold text-slate-900">${esc(c.name || 'Unnamed Contact')}</span>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${idx === 0 ? 'bg-blue-100 text-blue-800' : 'bg-slate-200 text-slate-700'}">
+                                    ${idx === 0 ? 'Primary' : `Additional #${idx}`}
+                                </span>
+                            </div>
+                            ${c.phone ? (tel
+                                ? `<div><a href="${esc(tel)}" class="inline-flex items-center gap-1.5 text-blue-600 hover:text-blue-800 hover:underline font-bold"><i class="fa-solid fa-phone text-[10px]"></i><span>${esc(c.phone)}</span></a></div>`
+                                : `<div class="text-slate-700 font-semibold">${esc(c.phone)}</div>`) : ''}
+                            ${c.email ? `<div><a href="mailto:${esc(c.email)}" class="inline-flex items-center gap-1.5 text-slate-600 hover:text-blue-700 hover:underline break-all"><i class="fa-solid fa-envelope text-[10px]"></i><span>${esc(c.email)}</span></a></div>` : ''}
+                        </div>
+                    `;
+                }).join('')}
+            </div>
+        `;
+        const footer = `<button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>`;
+        openModal('Site Contacts', body, footer, 'max-w-md');
+    }
+
     async function loadWorkOrderEquipment(wo) {
         if (!wo) return;
 
@@ -312,7 +341,7 @@
                                 <div>
                                     <div class="font-mono text-sm font-extrabold text-blue-600">${esc(wo.woNumber)}</div>
                                     <div class="text-xs font-bold text-slate-800 mt-0.5">${esc(wo.siteKey)}</div>
-                                    <div class="text-[11px] text-slate-500">${esc((wo.inspectionTypes || []).join(', '))} • ${(wo.unitInspections || []).length} unit(s)</div>
+                                    <div class="text-[11px] text-slate-500">${esc(getSeasonalInspectionLabel(wo.completedDate || wo.scheduledDate))} • ${esc((wo.inspectionTypes || []).join(', '))} • ${(wo.unitInspections || []).length} unit(s)</div>
                                 </div>
                                 <span class="px-2.5 py-1 rounded-full text-[10px] font-bold ${getStatusBadgeClass(wo.status)}">${esc(wo.status)}</span>
                             </a>
@@ -336,7 +365,7 @@
     }
 
     /* =====================================================================
-       MATERIALS PULL LIST AGGREGATOR (FILTERS, BELTS & ADDITIONAL MATERIALS)
+       MATERIALS PULL LIST AGGREGATOR (FILTERS, BELTS & VISIT-FILTERED MATERIALS)
        ===================================================================== */
     function getEqField(eq, keys) {
         if (!eq) return '';
@@ -361,11 +390,51 @@
         ) || null;
     }
 
+    function formatWoUnitSummary(eq) {
+        if (!eq) return '';
+        const typeNorm = normalizeType(eq.Equipment_Type);
+        const eqLoc = eq.Equipment_Location || eq.Location || '';
+        const areaServed = eq.Area_Served || '';
+        let makeModel = '';
+
+        if (typeNorm === 'split system' && (Array.isArray(eq.outdoorUnits) || Array.isArray(eq.indoorUnits))) {
+            const parts = [];
+            (eq.outdoorUnits || []).forEach((u, i) => {
+                const t = [u.manufacturer, u.model ? `Mod: ${u.model}` : '', u.serial ? `S/N: ${u.serial}` : ''].filter(Boolean).join(' • ');
+                if (t) parts.push(`Outdoor${(eq.outdoorUnits || []).length > 1 ? ` ${i + 1}` : ''}: ${t}`);
+            });
+            (eq.indoorUnits || []).forEach((u, i) => {
+                const t = [u.manufacturer, u.model ? `Mod: ${u.model}` : '', u.serial ? `S/N: ${u.serial}` : ''].filter(Boolean).join(' • ');
+                if (t) parts.push(`Indoor${(eq.indoorUnits || []).length > 1 ? ` ${i + 1}` : ''}: ${t}`);
+            });
+            makeModel = parts.join(' | ');
+        } else if (typeNorm === 'walk-in cooler/freezer' && (eq.isRackSystem || eq.condenserUnit || Array.isArray(eq.evaporatorUnits))) {
+            const parts = [];
+            if (eq.isRackSystem) {
+                parts.push('Condenser: Rack System');
+            } else if (eq.condenserUnit) {
+                const c = eq.condenserUnit;
+                const t = [c.manufacturer, c.model ? `Mod: ${c.model}` : '', c.serial ? `S/N: ${c.serial}` : ''].filter(Boolean).join(' • ');
+                if (t) parts.push(`Condenser: ${t}`);
+            }
+            (eq.evaporatorUnits || []).forEach((u, i) => {
+                const t = [u.manufacturer, u.model ? `Mod: ${u.model}` : '', u.serial ? `S/N: ${u.serial}` : ''].filter(Boolean).join(' • ');
+                if (t) parts.push(`Evap${(eq.evaporatorUnits || []).length > 1 ? ` ${i + 1}` : ''}: ${t}`);
+            });
+            makeModel = parts.join(' | ');
+        } else {
+            makeModel = [eq.Manufacturer, eq.Model ? `Mod: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : ''].filter(Boolean).join(' • ');
+        }
+
+        return [makeModel, eqLoc ? `Loc: ${eqLoc}` : '', areaServed ? `Area: ${areaServed}` : ''].filter(Boolean).join(' • ');
+    }
+
     function buildMaterialsPullList() {
         const filterMap = new Map();
         const beltMap = new Map();
         const additionalMap = new Map();
         const units = currentWo?.unitInspections || [];
+        const woVisitTypesNorm = new Set((currentWo?.inspectionTypes || []).map(normalizeType).filter(Boolean));
 
         const addMaterial = (map, rawSize, rawQty, unitTag) => {
             const size = String(rawSize || '').trim();
@@ -406,31 +475,46 @@
             const eq = findEquipmentForUnit(u);
             if (!eq) return;
 
-            addMaterial(
-                filterMap,
-                getEqField(eq, ['Filter_1_Size_Type', 'Filter_Size', 'Filters']),
-                getEqField(eq, ['Filter_1_Qty', 'Filter_Qty', 'Filter_Quantity']),
-                u.equipmentTag
-            );
-            addMaterial(
-                filterMap,
-                getEqField(eq, ['Filter_2_Size_Type']),
-                getEqField(eq, ['Filter_2_Qty']),
-                u.equipmentTag
-            );
+            // Filters (new array or legacy fields)
+            if (Array.isArray(eq.filters) && eq.filters.length > 0) {
+                eq.filters.forEach(f => {
+                    const label = [f.size, f.type || 'MERV 8'].filter(Boolean).join(' ');
+                    addMaterial(filterMap, label, f.qty, u.equipmentTag);
+                });
+            } else {
+                addMaterial(
+                    filterMap,
+                    getEqField(eq, ['Filter_1_Size_Type', 'Filter_Size', 'Filters']),
+                    getEqField(eq, ['Filter_1_Qty', 'Filter_Qty', 'Filter_Quantity']),
+                    u.equipmentTag
+                );
+                addMaterial(
+                    filterMap,
+                    getEqField(eq, ['Filter_2_Size_Type']),
+                    getEqField(eq, ['Filter_2_Qty']),
+                    u.equipmentTag
+                );
+            }
 
-            addMaterial(
-                beltMap,
-                getEqField(eq, ['Belt_1_Size', 'Belt_Size', 'Belts']),
-                getEqField(eq, ['Belt_1_Qty', 'Belt_Qty', 'Belt_Quantity']),
-                u.equipmentTag
-            );
-            addMaterial(
-                beltMap,
-                getEqField(eq, ['Belt_2_Size']),
-                getEqField(eq, ['Belt_2_Qty']),
-                u.equipmentTag
-            );
+            // Belts (new array or legacy fields)
+            if (Array.isArray(eq.belts) && eq.belts.length > 0) {
+                eq.belts.forEach(b => {
+                    addMaterial(beltMap, b.size, b.qty, u.equipmentTag);
+                });
+            } else {
+                addMaterial(
+                    beltMap,
+                    getEqField(eq, ['Belt_1_Size', 'Belt_Size', 'Belts']),
+                    getEqField(eq, ['Belt_1_Qty', 'Belt_Qty', 'Belt_Quantity']),
+                    u.equipmentTag
+                );
+                addMaterial(
+                    beltMap,
+                    getEqField(eq, ['Belt_2_Size']),
+                    getEqField(eq, ['Belt_2_Qty']),
+                    u.equipmentTag
+                );
+            }
 
             const refType = getEqField(eq, ['Refrigerant_Type', 'Refrigerant']);
             if (!isBlankMaterial(refType)) {
@@ -442,11 +526,23 @@
                 addAdditionalEntry(additionalMap, `Fuel: ${fuelSrc}`, u.equipmentTag);
             }
 
-            const addlRaw = getEqField(eq, ['Additional_Materials_Required', 'Additional_Materials', 'Other_Materials', 'Materials', 'Consumables', 'Parts']);
-            if (!isBlankMaterial(addlRaw)) {
-                addlRaw.split(/[;,]+/).map(s => s.trim()).filter(Boolean).forEach(part => {
-                    addAdditionalEntry(additionalMap, part, u.equipmentTag);
+            // Additional Materials filtered by Work Order Visit Type(s)
+            if (Array.isArray(eq.additionalMaterials)) {
+                eq.additionalMaterials.forEach(m => {
+                    const itemText = String(m?.item || '').trim();
+                    if (isBlankMaterial(itemText)) return;
+                    const vtNorm = normalizeType(m?.visitType);
+                    if (!vtNorm || woVisitTypesNorm.size === 0 || woVisitTypesNorm.has(vtNorm)) {
+                        addAdditionalEntry(additionalMap, m.visitType ? `${itemText} (${m.visitType})` : itemText, u.equipmentTag);
+                    }
                 });
+            } else {
+                const addlRaw = getEqField(eq, ['Additional_Materials_Required', 'Additional_Materials', 'Other_Materials', 'Materials', 'Consumables', 'Parts']);
+                if (!isBlankMaterial(addlRaw)) {
+                    addlRaw.split(/[;,]+/).map(s => s.trim()).filter(Boolean).forEach(part => {
+                        addAdditionalEntry(additionalMap, part, u.equipmentTag);
+                    });
+                }
             }
         });
 
@@ -479,7 +575,12 @@
 
     function getVisibleChecklist(u, eq) {
         const showOil = isUnitOilSelected(u, eq);
-        return (u?.checklist || []).filter(item => !item.isOil || showOil);
+        const isRack = Boolean(eq?.isRackSystem);
+        return (u?.checklist || []).filter(item => {
+            if (item.isOil && !showOil) return false;
+            if (isRack && normalizeType(item.Component || item.component) === 'condenser') return false;
+            return true;
+        });
     }
 
     function isChecklistItemAnswered(c) {
@@ -541,10 +642,12 @@
             .filter(Boolean)
             .join(', ') || 'Unassigned';
 
-        const contactName = currentSite?.Contact_Name || currentSite?.Primary_Contact_Name || '';
-        const contactPhone = currentSite?.Contact_Phone || currentSite?.Primary_Contact_Phone || '';
-        const contactEmail = currentSite?.Contact_Email || currentSite?.Primary_Contact_Email || '';
-        const telHref = buildTelHref(contactPhone);
+        const contacts = getSiteContacts(currentSite);
+        const primaryContact = contacts[0] || null;
+        const extraContactCount = Math.max(0, contacts.length - 1);
+        const telHref = buildTelHref(primaryContact?.phone || '');
+        const siteAddress = formatSiteAddress(currentSite);
+        const seasonalLabel = getSeasonalInspectionLabel(currentWo.completedDate || currentWo.scheduledDate);
 
         const pullList = buildMaterialsPullList();
         const hasAnyMaterials = pullList.filters.length > 0 || pullList.belts.length > 0 || pullList.additional.length > 0;
@@ -587,10 +690,11 @@
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="font-mono text-xl font-extrabold text-blue-600">WO #${esc(currentWo.woNumber)}</span>
                             <span class="px-2.5 py-1 rounded-full text-xs font-bold ${getStatusBadgeClass(currentWo.status)}">${esc(currentWo.status)}</span>
+                            <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-800">${esc(seasonalLabel)}</span>
                             ${totalFails > 0 ? `<span class="px-2.5 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800"><i class="fa-solid fa-triangle-exclamation mr-1"></i>${totalFails} Deficienc${totalFails === 1 ? 'y' : 'ies'}</span>` : ''}
                         </div>
                         <h2 class="text-base sm:text-lg font-extrabold text-slate-900">${esc(currentSite ? `${currentSite.Customer_Name} — ${currentSite.Site_Name}` : currentWo.siteKey)}</h2>
-                        ${currentSite?.Site_Address ? `<p class="text-xs text-slate-500"><i class="fa-solid fa-location-dot mr-1.5 text-red-500"></i>${esc(currentSite.Site_Address)}</p>` : ''}
+                        ${siteAddress ? `<p class="text-xs text-slate-500"><i class="fa-solid fa-location-dot mr-1.5 text-red-500"></i>${esc(siteAddress)}</p>` : ''}
                     </div>
 
                     <div class="flex flex-wrap items-center gap-2">
@@ -623,7 +727,7 @@
                         <span class="font-bold text-slate-800">${esc(formatDate(currentWo.scheduledDate))}</span>
                     </div>
                     <div>
-                        <span class="text-[10px] font-bold uppercase text-slate-400 block">Inspection Type(s)</span>
+                        <span class="text-[10px] font-bold uppercase text-slate-400 block">Visit Type(s)</span>
                         <span class="font-bold text-slate-800">${esc((currentWo.inspectionTypes || []).join(', ') || '—')}</span>
                     </div>
                     <div>
@@ -633,14 +737,30 @@
                     <div>
                         <span class="text-[10px] font-bold uppercase text-slate-400 block">Site Contact</span>
                         <div class="font-bold text-slate-800 space-y-0.5">
-                            ${!contactName && !contactPhone && !contactEmail ? '—' : `
-                                ${contactName ? `<div>${esc(contactName)}</div>` : ''}
-                                ${contactPhone ? (telHref ? `<div><a href="${esc(telHref)}" class="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 hover:underline"><i class="fa-solid fa-phone text-[10px]"></i><span>${esc(contactPhone)}</span></a></div>` : `<div>${esc(contactPhone)}</div>`) : ''}
-                                ${contactEmail ? `<div class="text-[11px] font-normal text-slate-500 break-all">${esc(contactEmail)}</div>` : ''}
+                            ${!primaryContact ? '—' : `
+                                ${primaryContact.name ? `<div>${esc(primaryContact.name)}</div>` : ''}
+                                ${primaryContact.phone ? (telHref ? `<div><a href="${esc(telHref)}" class="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 hover:underline"><i class="fa-solid fa-phone text-[10px]"></i><span>${esc(primaryContact.phone)}</span></a></div>` : `<div>${esc(primaryContact.phone)}</div>`) : ''}
+                                ${primaryContact.email ? `<div class="text-[11px] font-normal text-slate-500 break-all">${esc(primaryContact.email)}</div>` : ''}
+                                ${extraContactCount > 0 ? `
+                                    <div class="pt-1">
+                                        <button type="button" onclick="openSiteContactsModal()" class="text-[11px] font-extrabold text-blue-600 hover:text-blue-800 hover:underline">
+                                            View More (+${extraContactCount})
+                                        </button>
+                                    </div>
+                                ` : ''}
                             `}
                         </div>
                     </div>
                 </div>
+
+                ${currentSite?.Site_Access_Notes ? `
+                    <div class="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950">
+                        <strong class="uppercase text-[10px] tracking-wider block text-blue-800 mb-0.5">
+                            <i class="fa-solid fa-key mr-1"></i>Site Access Notes
+                        </strong>
+                        <div class="whitespace-pre-line">${esc(currentSite.Site_Access_Notes)}</div>
+                    </div>
+                ` : ''}
 
                 <div class="pt-3 border-t border-slate-100 space-y-2.5 text-xs">
                     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -690,12 +810,12 @@
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
                 <div>
                     <h3 class="text-sm font-extrabold text-slate-900"><i class="fa-solid fa-boxes-stacked text-red-600 mr-1.5"></i>Materials Pull List</h3>
-                    <p class="text-[11px] text-slate-500">Summary of filters, belts, refrigerant, fuel, and additional materials across all ${units.length} unit(s) on this Work Order.</p>
+                    <p class="text-[11px] text-slate-500">Filters, belts, and visit-matched additional materials across all ${units.length} unit(s) on this Work Order.</p>
                 </div>
 
                 ${!hasAnyMaterials ? `
                     <div class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-500 text-center">
-                        No filters, belts, or additional materials are recorded on the equipment units in this Work Order.
+                        No filters, belts, or matching additional materials are recorded on the equipment units in this Work Order.
                     </div>
                 ` : `
                     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
@@ -797,12 +917,11 @@
                     <div class="divide-y divide-slate-100">
                         ${sortedUnits.map(u => {
                             const eq = findEquipmentForUnit(u);
-                            const eqLoc = eq?.Equipment_Location || eq?.Location || '';
-                            const areaServed = eq?.Area_Served || '';
-                         const tasksList = getVisibleChecklist(u, eq);
+                            const tasksList = getVisibleChecklist(u, eq);
                             const answered = tasksList.filter(isChecklistItemAnswered).length;
-                           const fails = tasksList.filter(c => isChecklistItemFail(c)).length;
+                            const fails = tasksList.filter(c => isChecklistItemFail(c)).length;
                             const rowBg = u.completed ? 'bg-emerald-50/70 hover:bg-emerald-100/60' : 'hover:bg-slate-50';
+                            const unitSummary = formatWoUnitSummary(eq);
 
                             return `
                                 <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition ${rowBg}">
@@ -814,12 +933,13 @@
                                             }
                                             <span class="font-mono text-sm font-extrabold ${u.completed ? 'text-emerald-950' : 'text-slate-900'}">${esc(u.equipmentTag)}</span>
                                             <span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 text-[10px] font-bold">${esc(u.equipmentType)}</span>
+                                            ${eq?.isRackSystem ? `<span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">Rack</span>` : ''}
                                             ${u.completed ? `<span class="px-2 py-0.5 rounded-full bg-emerald-200/80 text-emerald-900 text-[10px] font-bold">Completed</span>` : ''}
                                             ${fails > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold">${fails} Fail</span>` : ''}
                                         </div>
                                         <div class="text-[11px] text-slate-600">
-                                            ${eq ? [eq.Manufacturer, eq.Model ? `Mod: ${eq.Model}` : '', eqLoc ? `Loc: ${eqLoc}` : '', areaServed ? `Area: ${areaServed}` : ''].filter(Boolean).map(esc).join(' • ') : ''}
-                                            ${tasksList.length > 0 ? ` <span class="text-slate-400">•</span> <strong>${answered}/${tasksList.length}</strong> tasks answered` : ''}
+                                            ${esc(unitSummary)}
+                                            ${tasksList.length > 0 ? `${unitSummary ? ' <span class="text-slate-400">•</span> ' : ''}<strong>${answered}/${tasksList.length}</strong> tasks answered` : ''}
                                         </div>
                                     </div>
                                     <a href="inspect.html?wo=${encodeURIComponent(currentWo.id)}&eq=${encodeURIComponent(u.eqId)}"
@@ -1112,6 +1232,8 @@
             .join(', ') || 'Service Technician';
         const totalFails = units.reduce((sum, u) => sum + getVisibleChecklist(u, findEquipmentForUnit(u)).filter(c => isChecklistItemFail(c)).length, 0);
         const contactName = currentSite?.Contact_Name || currentSite?.Primary_Contact_Name || '';
+        const siteAddress = formatSiteAddress(currentSite);
+        const seasonalLabel = getSeasonalInspectionLabel(currentWo.completedDate || currentWo.scheduledDate);
 
         printEl.innerHTML = `
             <div class="max-w-4xl mx-auto text-slate-900">
@@ -1121,7 +1243,7 @@
                             ${getCompanyLogoSvg('w-16 h-16')}
                             <div>
                                 <h1 class="text-2xl font-extrabold tracking-tight text-slate-900">${esc(COMPANY_INFO.name)}</h1>
-                                <p class="text-xs font-bold uppercase tracking-widest text-red-700">Preventive Maintenance Inspection Report</p>
+                                <p class="text-xs font-bold uppercase tracking-widest text-red-700">${esc(seasonalLabel)} Report</p>
                             </div>
                         </div>
                         <div class="text-right text-xs text-slate-600">
@@ -1135,14 +1257,14 @@
                             <div class="text-[10px] font-bold uppercase text-slate-400">Customer &amp; Site</div>
                             <div class="text-base font-extrabold text-slate-900">${esc(currentSite ? currentSite.Customer_Name : currentWo.siteKey)}</div>
                             ${currentSite?.Site_Name ? `<div class="font-bold text-slate-700">${esc(currentSite.Site_Name)}</div>` : ''}
-                            ${currentSite?.Site_Address ? `<div class="text-slate-600">${esc(currentSite.Site_Address)}</div>` : ''}
+                            ${siteAddress ? `<div class="text-slate-600">${esc(siteAddress)}</div>` : ''}
                             ${contactName ? `<div class="text-slate-600">Attn: ${esc(contactName)}</div>` : ''}
                         </div>
                         <div class="space-y-1.5">
                             <div class="text-[10px] font-bold uppercase text-slate-400">Service Summary</div>
                             <div><strong>Work Order #:</strong> <span class="font-mono">${esc(currentWo.woNumber)}</span></div>
                             <div><strong>Service Date:</strong> ${esc(formatDate(currentWo.completedDate || currentWo.scheduledDate))}</div>
-                            <div><strong>Inspection Type(s):</strong> ${esc((currentWo.inspectionTypes || []).join(', '))}</div>
+                            <div><strong>Inspection:</strong> ${esc(seasonalLabel)}</div>
                             <div><strong>Technician(s):</strong> ${esc(techNames)}</div>
                             <div><strong>Deficiencies Noted:</strong> <span class="${totalFails > 0 ? 'text-rose-700 font-bold' : 'text-emerald-700 font-bold'}">${totalFails}</span></div>
                         </div>
@@ -1182,8 +1304,7 @@
 
                 ${units.map(u => {
                     const eq = findEquipmentForUnit(u) || {};
-                    const eqLoc = eq.Equipment_Location || eq.Location || '';
-                    const areaServed = eq.Area_Served || '';
+                    const unitSummary = formatWoUnitSummary(eq);
                     const hr = u.hvacReadings || {};
                     const hasVoltage = hr.l1l2 || hr.l2l3 || hr.l1l3;
                     const hasAmps = hr.blowerAmps || hr.comp1Amps || hr.condFanAmps || hr.inducerAmps;
@@ -1194,7 +1315,7 @@
                             <div class="border-b-2 border-slate-800 pb-2 flex items-center justify-between">
                                 <div>
                                     <h2 class="text-lg font-extrabold font-mono">${esc(u.equipmentTag)} — ${esc(u.equipmentType)}</h2>
-                                    <p class="text-slate-600">${[eq.Manufacturer, eq.Model ? `Model: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : '', eqLoc ? `Loc: ${eqLoc}` : '', areaServed ? `Area Served: ${areaServed}` : ''].filter(Boolean).map(esc).join(' • ')}</p>
+                                    <p class="text-slate-600">${esc(unitSummary)}</p>
                                 </div>
                                 <div class="text-right text-[11px] text-slate-500">
                                     <div>WO #${esc(currentWo.woNumber)}</div>

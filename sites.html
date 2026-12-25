@@ -63,6 +63,16 @@
     let eqStatusFilter = 'Active';
     let pendingDataPlatePhoto = '';
 
+    // Modal state for dynamic rows
+    let modalAdditionalContacts = [];
+    let modalFilters = [];
+    let modalBelts = [];
+    let modalMaterials = [];
+    let modalIndoorUnits = [];
+    let modalOutdoorUnits = [];
+    let modalEvaporatorUnits = [];
+    let modalSiteVisitTypes = [];
+
     let editingUnitTaskEqId = null;
     let editingUnitTasks = [];
 
@@ -82,6 +92,16 @@
 
     function getSiteKey(site) {
         return site?.siteKey || site?.id || '';
+    }
+
+    function normalizeContractStatus(status) {
+        const s = String(status || 'Active').trim().toLowerCase();
+        return s === 'inactive' ? 'Inactive' : 'Active';
+    }
+
+    function parseListField(val) {
+        if (Array.isArray(val)) return val.map(v => String(v || '').trim()).filter(Boolean);
+        return String(val || '').split(/[;,]/).map(v => v.trim()).filter(Boolean);
     }
 
     function toDateInputValue(val) {
@@ -127,14 +147,6 @@
     function subscribeToSiteData() {
         db.collection('sites').onSnapshot((snap) => {
             sites = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-
-            if (sites.length > 0 && (!selectedSiteKey || !sites.some(s => getSiteKey(s) === selectedSiteKey))) {
-                const sorted = sortSitesList(sites);
-                selectedSiteKey = getSiteKey(sorted[0]);
-            } else if (sites.length === 0) {
-                selectedSiteKey = null;
-            }
-            syncSiteMapsSubscription();
             renderSitesPage();
         }, (err) => {
             console.error(err);
@@ -170,7 +182,7 @@
                     String(a.Customer_Name || '').localeCompare(String(b.Customer_Name || ''));
             }
             if (siteSortBy === 'status') {
-                return String(a.Contract_Status || 'Active').localeCompare(String(b.Contract_Status || 'Active')) ||
+                return normalizeContractStatus(a.Contract_Status).localeCompare(normalizeContractStatus(b.Contract_Status)) ||
                     String(a.Customer_Name || '').localeCompare(String(b.Customer_Name || ''));
             }
             if (siteSortBy === 'startDate') {
@@ -187,7 +199,7 @@
     }
 
     function getKnownEquipmentTypes() {
-        const set = new Set();
+        const set = new Set(MASTER_EQUIPMENT_TYPES);
         tasks.forEach(t => { if (t.Equipment_Type) set.add(t.Equipment_Type.trim()); });
         equipment.forEach(e => { if (e.Equipment_Type) set.add(e.Equipment_Type.trim()); });
         return Array.from(set).sort((a, b) => a.localeCompare(b));
@@ -200,11 +212,79 @@
         renderSitesPage();
     }
 
-    function formatPair(size, qty) {
-        const s = String(size || '').trim();
-        if (!s) return '';
-        const q = String(qty || '').trim();
-        return q ? `${s} (x${q})` : s;
+    function getUnitFiltersList(eq) {
+        if (Array.isArray(eq?.filters) && eq.filters.length > 0) {
+            return eq.filters.filter(f => f && (f.size || f.qty));
+        }
+        const list = [];
+        const raw1 = eq?.Filter_1_Size_Type || eq?.Filter_Size || '';
+        const qty1 = eq?.Filter_1_Qty || eq?.Filter_Qty || '';
+        if (raw1 || qty1) {
+            const p = parseFilterSizeAndType(raw1);
+            list.push({ size: p.size || raw1, type: p.type, qty: qty1 });
+        }
+        const raw2 = eq?.Filter_2_Size_Type || '';
+        const qty2 = eq?.Filter_2_Qty || '';
+        if (raw2 || qty2) {
+            const p = parseFilterSizeAndType(raw2);
+            list.push({ size: p.size || raw2, type: p.type, qty: qty2 });
+        }
+        return list;
+    }
+
+    function getUnitBeltsList(eq) {
+        if (Array.isArray(eq?.belts) && eq.belts.length > 0) {
+            return eq.belts.filter(b => b && (b.size || b.qty));
+        }
+        const list = [];
+        const s1 = eq?.Belt_1_Size || eq?.Belt_Size || '';
+        const q1 = eq?.Belt_1_Qty || eq?.Belt_Qty || '';
+        if (s1 || q1) list.push({ size: s1, qty: q1 });
+        const s2 = eq?.Belt_2_Size || '';
+        const q2 = eq?.Belt_2_Qty || '';
+        if (s2 || q2) list.push({ size: s2, qty: q2 });
+        return list;
+    }
+
+    function getUnitMaterialsList(eq) {
+        if (Array.isArray(eq?.additionalMaterials) && eq.additionalMaterials.length > 0) {
+            return eq.additionalMaterials.filter(m => m && String(m.item || '').trim());
+        }
+        const raw = String(eq?.Additional_Materials_Required || '').trim();
+        if (!raw) return [];
+        return [{ item: raw, visitType: '' }];
+    }
+
+    function formatUnitMakeModelSummary(eq) {
+        const typeNorm = normalizeType(eq.Equipment_Type);
+        if (typeNorm === 'split system' && (Array.isArray(eq.outdoorUnits) || Array.isArray(eq.indoorUnits))) {
+            const parts = [];
+            (eq.outdoorUnits || []).forEach((u, i) => {
+                const txt = [u.manufacturer, u.model ? `Mod: ${u.model}` : '', u.serial ? `S/N: ${u.serial}` : ''].filter(Boolean).join(' • ');
+                if (txt) parts.push(`Outdoor${(eq.outdoorUnits || []).length > 1 ? ` ${i + 1}` : ''}: ${txt}`);
+            });
+            (eq.indoorUnits || []).forEach((u, i) => {
+                const txt = [u.manufacturer, u.model ? `Mod: ${u.model}` : '', u.serial ? `S/N: ${u.serial}` : ''].filter(Boolean).join(' • ');
+                if (txt) parts.push(`Indoor${(eq.indoorUnits || []).length > 1 ? ` ${i + 1}` : ''}: ${txt}`);
+            });
+            if (parts.length > 0) return parts.join(' | ');
+        }
+        if (typeNorm === 'walk-in cooler/freezer' && (eq.isRackSystem || eq.condenserUnit || Array.isArray(eq.evaporatorUnits))) {
+            const parts = [];
+            if (eq.isRackSystem) {
+                parts.push('Condenser: Rack System');
+            } else if (eq.condenserUnit) {
+                const c = eq.condenserUnit;
+                const txt = [c.manufacturer, c.model ? `Mod: ${c.model}` : '', c.serial ? `S/N: ${c.serial}` : ''].filter(Boolean).join(' • ');
+                if (txt) parts.push(`Condenser: ${txt}`);
+            }
+            (eq.evaporatorUnits || []).forEach((u, i) => {
+                const txt = [u.manufacturer, u.model ? `Mod: ${u.model}` : '', u.serial ? `S/N: ${u.serial}` : ''].filter(Boolean).join(' • ');
+                if (txt) parts.push(`Evap${(eq.evaporatorUnits || []).length > 1 ? ` ${i + 1}` : ''}: ${txt}`);
+            });
+            if (parts.length > 0) return parts.join(' | ');
+        }
+        return [eq.Manufacturer, eq.Model ? `Mod: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : ''].filter(Boolean).join(' • ') || 'No make/model recorded';
     }
 
     function renderSitesPage() {
@@ -212,17 +292,24 @@
         if (!main) return;
 
         const filteredSites = sortSitesList(sites.filter(s => {
-            const st = s.Contract_Status || 'Active';
+            const st = normalizeContractStatus(s.Contract_Status);
             if (siteStatusFilter !== 'All' && st !== siteStatusFilter) return false;
             return matchesSearchQuery([
                 s.Customer_Name, s.Site_Name, s.Customer_Code, s.Site_Code,
-                s.siteKey, s.Site_Address,
+                s.siteKey, formatSiteAddress(s),
                 s.Contact_Name || s.Primary_Contact_Name,
-                s.Contract_Start_Date, s.Contract_End_Date
+                s.Contract_Start_Date, s.Contract_End_Date,
+                s.Site_Access_Notes
             ], siteSearch);
         }));
 
-        const selectedSite = sites.find(s => getSiteKey(s) === selectedSiteKey) || null;
+        // Ensure right-hand panel NEVER shows a site excluded by the active filter
+        if (!filteredSites.some(s => getSiteKey(s) === selectedSiteKey)) {
+            selectedSiteKey = filteredSites.length > 0 ? getSiteKey(filteredSites[0]) : null;
+        }
+        syncSiteMapsSubscription();
+
+        const selectedSite = filteredSites.find(s => getSiteKey(s) === selectedSiteKey) || null;
         const siteUnits = selectedSite
             ? equipment.filter(e => e.siteKey === getSiteKey(selectedSite))
             : [];
@@ -232,16 +319,19 @@
             if (eqStatusFilter !== 'All' && st !== eqStatusFilter) return false;
             return matchesSearchQuery([
                 e.Equipment_ID, e.Equipment_Type, e.Manufacturer, e.Model,
-                e.Serial, e.Equipment_Location, e.Location, e.Area_Served,
+                e.Serial, formatUnitMakeModelSummary(e),
+                e.Equipment_Location, e.Location, e.Area_Served,
                 e.Filter_1_Size_Type, e.Filter_2_Size_Type, e.Filter_Size,
-                e.Belt_1_Size, e.Belt_2_Size, e.Belt_Size,
+                e.Belt_1_Size, e.Belt_2_Size, e.Belt_Size, e.Filter_Belt_Notes,
                 e.Refrigerant_Type, e.Fuel_Source, e.Additional_Materials_Required
             ], eqSearch);
         });
 
-        const contactName = selectedSite?.Contact_Name || selectedSite?.Primary_Contact_Name || '';
-        const contactPhone = selectedSite?.Contact_Phone || selectedSite?.Primary_Contact_Phone || '';
-        const contactEmail = selectedSite?.Contact_Email || selectedSite?.Primary_Contact_Email || '';
+        const contacts = selectedSite ? getSiteContacts(selectedSite) : [];
+        const primaryContact = contacts[0] || null;
+        const extraContacts = contacts.slice(1);
+        const siteMonths = selectedSite ? parseListField(selectedSite.visitMonths || selectedSite.Visit_Months) : [];
+        const siteVisitTypes = selectedSite ? parseListField(selectedSite.visitTypes || selectedSite.Visit_Types) : [];
 
         main.innerHTML = `
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -277,7 +367,7 @@
                         ${filteredSites.length === 0 ? `
                             <div class="p-6 text-center text-xs text-slate-500">
                                 <p class="font-bold text-slate-700">No sites found</p>
-                                <p class="mt-1">Add a site manually or upload your Sites CSV under <a href="admin.html#import" class="text-blue-600 hover:underline font-bold">CSV Import</a>.</p>
+                                <p class="mt-1">Try changing the status filter, add a site manually, or upload your Sites CSV under <a href="admin.html#import" class="text-blue-600 hover:underline font-bold">CSV Import</a>.</p>
                             </div>
                         ` : filteredSites.map(s => {
                             const key = getSiteKey(s);
@@ -306,8 +396,8 @@
                     ${!selectedSite ? `
                         <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-12 text-center text-xs text-slate-500">
                             <i class="fa-solid fa-building text-3xl text-slate-300 mb-3"></i>
-                            <p class="text-sm font-extrabold text-slate-800">Select or Add a Site</p>
-                            <p class="mt-1">Choose a commercial site from the left to view contact details and manage its HVAC equipment.</p>
+                            <p class="text-sm font-extrabold text-slate-800">No Matching Site Selected</p>
+                            <p class="mt-1">Choose a commercial site from the left or adjust your status filter to view details and equipment.</p>
                         </div>
                     ` : `
                         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
@@ -315,7 +405,7 @@
                                 <div>
                                     <div class="flex flex-wrap items-center gap-2">
                                         <h2 class="text-lg font-extrabold text-slate-900">${esc(selectedSite.Customer_Name)} — ${esc(selectedSite.Site_Name)}</h2>
-                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${(selectedSite.Contract_Status || 'Active') === 'Active' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}">${esc(selectedSite.Contract_Status || 'Active')}</span>
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${normalizeContractStatus(selectedSite.Contract_Status) === 'Active' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}">${esc(normalizeContractStatus(selectedSite.Contract_Status))}</span>
                                     </div>
                                     <p class="text-xs font-mono text-slate-500 mt-0.5">
                                         Site Key: <strong class="text-slate-800">${esc(getSiteKey(selectedSite))}</strong>
@@ -350,25 +440,60 @@
                             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100 text-xs">
                                 <div>
                                     <span class="text-[10px] font-bold uppercase text-slate-400 block">Site Address</span>
-                                    <span class="font-semibold text-slate-800">${esc(selectedSite.Site_Address || '—')}</span>
+                                    <span class="font-semibold text-slate-800">${esc(formatSiteAddress(selectedSite) || '—')}</span>
                                 </div>
                                 <div>
                                     <span class="text-[10px] font-bold uppercase text-slate-400 block">Primary Contact</span>
-                                    <span class="font-semibold text-slate-800">${esc(contactName || '—')}</span>
+                                    <span class="font-semibold text-slate-800">${esc(primaryContact?.name || '—')}</span>
+                                    ${primaryContact?.phone ? `<div class="text-slate-600">${esc(primaryContact.phone)}</div>` : ''}
+                                    ${primaryContact?.email ? `<div class="text-slate-500 text-[11px] truncate">${esc(primaryContact.email)}</div>` : ''}
                                 </div>
                                 <div>
-                                    <span class="text-[10px] font-bold uppercase text-slate-400 block">Phone / Email</span>
-                                    <span class="font-semibold text-slate-800">${esc(contactPhone || '—')}${contactEmail ? `<br><span class="text-slate-500 font-normal">${esc(contactEmail)}</span>` : ''}</span>
-                                </div>
-                                <div>
-                                    <span class="text-[10px] font-bold uppercase text-slate-400 block">Contract Start Date</span>
-                                    <span class="font-semibold text-slate-800">${esc(formatDate(selectedSite.Contract_Start_Date))}</span>
-                                </div>
-                                <div>
-                                    <span class="text-[10px] font-bold uppercase text-slate-400 block">Contract End Date</span>
-                                    <span class="font-semibold text-slate-800">${esc(formatDate(selectedSite.Contract_End_Date))}</span>
+                                    <span class="text-[10px] font-bold uppercase text-slate-400 block">Contract Term</span>
+                                    <span class="font-semibold text-slate-800">${esc(formatDate(selectedSite.Contract_Start_Date))} – ${esc(formatDate(selectedSite.Contract_End_Date))}</span>
+                                    ${selectedSite.Visits_Per_Year ? `<div class="text-slate-600 mt-0.5">${esc(selectedSite.Visits_Per_Year)} visit${String(selectedSite.Visits_Per_Year) === '1' ? '' : 's'} / year</div>` : ''}
                                 </div>
                             </div>
+
+                            ${extraContacts.length > 0 ? `
+                                <div class="pt-3 border-t border-slate-100 text-xs space-y-1.5">
+                                    <span class="text-[10px] font-bold uppercase text-slate-400 block">Additional Contacts (${extraContacts.length})</span>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                        ${extraContacts.map(c => `
+                                            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                                                <div class="font-bold text-slate-900">${esc(c.name || 'Unnamed Contact')}</div>
+                                                <div class="text-[11px] text-slate-600">${[c.phone, c.email].filter(Boolean).map(esc).join(' • ') || '—'}</div>
+                                            </div>
+                                        `).join('')}
+                                    </div>
+                                </div>
+                            ` : ''}
+
+                            ${(siteMonths.length > 0 || siteVisitTypes.length > 0) ? `
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-100 text-xs">
+                                    <div>
+                                        <span class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Visit Months</span>
+                                        <div class="flex flex-wrap gap-1">
+                                            ${siteMonths.length > 0 ? siteMonths.map(m => `<span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">${esc(m)}</span>`).join('') : '<span class="text-slate-400">—</span>'}
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <span class="text-[10px] font-bold uppercase text-slate-400 block mb-1">Contract Visit Types</span>
+                                        <div class="flex flex-wrap gap-1">
+                                            ${siteVisitTypes.length > 0 ? siteVisitTypes.map(v => `<span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 text-[10px] font-bold">${esc(v)}</span>`).join('') : '<span class="text-slate-400">—</span>'}
+                                        </div>
+                                    </div>
+                                </div>
+                            ` : ''}
+
+                            ${selectedSite.Site_Access_Notes ? `
+                                <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs">
+                                    <span class="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 block mb-0.5">
+                                        <i class="fa-solid fa-key mr-1"></i>Site Access Notes
+                                    </span>
+                                    <p class="text-amber-950 whitespace-pre-line">${esc(selectedSite.Site_Access_Notes)}</p>
+                                </div>
+                            ` : ''}
 
                             <div class="pt-3 border-t border-slate-100 space-y-2.5 text-xs">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -437,14 +562,17 @@
                                         const hasCustomTasks = Array.isArray(eq.customTasks);
                                         const eqLoc = eq.Equipment_Location || eq.Location || '';
                                         const areaServed = eq.Area_Served || '';
-                                        const filtersSummary = [
-                                            formatPair(eq.Filter_1_Size_Type || eq.Filter_Size, eq.Filter_1_Qty || eq.Filter_Qty),
-                                            formatPair(eq.Filter_2_Size_Type, eq.Filter_2_Qty)
-                                        ].filter(Boolean).join(', ');
-                                        const beltsSummary = [
-                                            formatPair(eq.Belt_1_Size || eq.Belt_Size, eq.Belt_1_Qty || eq.Belt_Qty),
-                                            formatPair(eq.Belt_2_Size, eq.Belt_2_Qty)
-                                        ].filter(Boolean).join(', ');
+                                        const filtersList = getUnitFiltersList(eq);
+                                        const beltsList = getUnitBeltsList(eq);
+                                        const matsList = getUnitMaterialsList(eq);
+
+                                        const filtersSummary = filtersList.map(f => {
+                                            const lbl = [f.size, f.type && f.type !== 'MERV 8' ? f.type : (f.type || '')].filter(Boolean).join(' ');
+                                            return f.qty ? `${lbl} (x${f.qty})` : lbl;
+                                        }).filter(Boolean).join(', ');
+
+                                        const beltsSummary = beltsList.map(b => b.qty ? `${b.size} (x${b.qty})` : b.size).filter(Boolean).join(', ');
+                                        const matsSummary = matsList.map(m => m.visitType ? `${m.item} [${m.visitType}]` : m.item).join(', ');
 
                                         return `
                                             <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50">
@@ -462,20 +590,20 @@
                                                         <div class="flex flex-wrap items-center gap-2">
                                                             <span class="font-mono font-extrabold text-slate-900">${esc(eq.Equipment_ID)}</span>
                                                             <span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 text-[10px] font-bold">${esc(eq.Equipment_Type)}</span>
+                                                            ${eq.isRackSystem ? `<span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">Rack</span>` : ''}
                                                             ${hasCustomTasks ? `<span class="px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 text-[10px] font-bold">Custom Tasks (${eq.customTasks.length})</span>` : ''}
                                                             ${isDecomm ? '<span class="px-2 py-0.5 rounded-md bg-slate-200 text-slate-600 text-[10px] font-bold">Decommissioned</span>' : ''}
                                                         </div>
-                                                        <div class="text-slate-600 mt-0.5">
-                                                            ${[eq.Manufacturer, eq.Model ? `Mod: ${eq.Model}` : '', eq.Serial ? `S/N: ${eq.Serial}` : ''].filter(Boolean).map(esc).join(' • ') || 'No make/model recorded'}
-                                                        </div>
+                                                        <div class="text-slate-600 mt-0.5">${esc(formatUnitMakeModelSummary(eq))}</div>
                                                         <div class="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5">
                                                             ${eqLoc ? `<span><i class="fa-solid fa-location-dot mr-1 text-slate-400"></i>Loc: ${esc(eqLoc)}</span>` : ''}
-                                                            ${areaServed ? `<span><i class="fa-solid fa-building-user mr-1 text-slate-400"></i>Area Served: ${esc(areaServed)}</span>` : ''}
+                                                            ${areaServed ? `<span><i class="fa-solid fa-building-user mr-1 text-slate-400"></i>Area: ${esc(areaServed)}</span>` : ''}
                                                             ${filtersSummary ? `<span><i class="fa-solid fa-filter mr-1 text-slate-400"></i>Filters: ${esc(filtersSummary)}</span>` : ''}
                                                             ${beltsSummary ? `<span><i class="fa-solid fa-circle-notch mr-1 text-slate-400"></i>Belts: ${esc(beltsSummary)}</span>` : ''}
+                                                            ${eq.Filter_Belt_Notes ? `<span><i class="fa-solid fa-note-sticky mr-1 text-slate-400"></i>F/B Notes: ${esc(eq.Filter_Belt_Notes)}</span>` : ''}
                                                             ${eq.Refrigerant_Type ? `<span><i class="fa-solid fa-snowflake mr-1 text-slate-400"></i>Ref: ${esc(eq.Refrigerant_Type)}</span>` : ''}
                                                             ${eq.Fuel_Source ? `<span><i class="fa-solid fa-fire mr-1 text-slate-400"></i>Fuel: ${esc(eq.Fuel_Source)}</span>` : ''}
-                                                            ${eq.Additional_Materials_Required ? `<span><i class="fa-solid fa-toolbox mr-1 text-slate-400"></i>Materials: ${esc(eq.Additional_Materials_Required)}</span>` : ''}
+                                                            ${matsSummary ? `<span><i class="fa-solid fa-toolbox mr-1 text-slate-400"></i>Materials: ${esc(matsSummary)}</span>` : ''}
                                                         </div>
                                                     </div>
                                                 </div>
@@ -624,58 +752,160 @@
        ===================================================================== */
     function openSiteModal(siteId = null) {
         const s = siteId ? sites.find(x => x.id === siteId) : null;
+        modalAdditionalContacts = Array.isArray(s?.additionalContacts)
+            ? s.additionalContacts.map(c => ({ name: c.name || '', phone: c.phone || '', email: c.email || '' }))
+            : [];
+
+        const addr1 = s?.Site_Address_1 || s?.address1 || (!s?.City && !s?.city ? (s?.Site_Address || '') : '');
+        const addr2 = s?.Site_Address_2 || s?.address2 || '';
+        const city = s?.City || s?.city || '';
+        const stateVal = s?.State || s?.state || 'VT';
+        const zip = s?.Zip_Code || s?.zip || '';
+        const selectedMonths = new Set(parseListField(s?.visitMonths || s?.Visit_Months));
+        const selectedTypes = new Set(parseListField(s?.visitTypes || s?.Visit_Types));
+
         const body = `
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div class="space-y-4 text-xs">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Customer Code (Spectrum)</label>
+                        <input id="st-cust-code" type="text" value="${esc(s?.Customer_Code || '')}" placeholder="e.g., ACME"
+                            oninput="this.value=this.value.toUpperCase(); syncSiteKeyPreview();"
+                            class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Site Code (Spectrum)</label>
+                        <input id="st-site-code" type="text" value="${esc(s?.Site_Code || '')}" placeholder="e.g., 01"
+                            oninput="this.value=this.value.toUpperCase(); syncSiteKeyPreview();"
+                            class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono uppercase">
+                    </div>
+                    <div class="sm:col-span-2">
+                        <label class="block font-bold text-slate-700 mb-1">Site Key *</label>
+                        <input id="st-key" type="text" value="${esc(s ? getSiteKey(s) : '')}" ${s ? 'readonly' : ''} placeholder="Auto-filled as CUSTOMERCODE-SITECODE"
+                            oninput="this.value=this.value.toUpperCase();"
+                            class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold uppercase ${s ? 'bg-slate-100 text-slate-500' : ''}">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Customer Name *</label>
+                        <input id="st-cust-name" type="text" value="${esc(s?.Customer_Name || '')}" placeholder="e.g., Champlain Medical" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Site Name *</label>
+                        <input id="st-site-name" type="text" value="${esc(s?.Site_Name || '')}" placeholder="e.g., Main Clinic" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                </div>
+
+                <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Site Address</span>
+                        <button type="button" id="st-add-addr2-btn" onclick="showAddressLine2()" class="text-[11px] font-bold text-blue-600 hover:underline ${addr2 ? 'hidden' : ''}">
+                            <i class="fa-solid fa-plus mr-1"></i>Add Line
+                        </button>
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Street Address</label>
+                        <input id="st-addr1" type="text" value="${esc(addr1)}" placeholder="123 Pearl St" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                    </div>
+                    <div id="st-addr2-wrap" class="${addr2 ? '' : 'hidden'}">
+                        <label class="block font-bold text-slate-700 mb-1">Street Address Line 2</label>
+                        <input id="st-addr2" type="text" value="${esc(addr2)}" placeholder="Suite, Building, Unit..." class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                        <div class="sm:col-span-6">
+                            <label class="block font-bold text-slate-700 mb-1">City</label>
+                            <input id="st-city" type="text" value="${esc(city)}" placeholder="Burlington" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                        </div>
+                        <div class="sm:col-span-3">
+                            <label class="block font-bold text-slate-700 mb-1">State</label>
+                            <select id="st-state" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-semibold">
+                                ${MASTER_STATES.map(st => `<option value="${st}" ${stateVal === st ? 'selected' : ''}>${st}</option>`).join('')}
+                            </select>
+                        </div>
+                        <div class="sm:col-span-3">
+                            <label class="block font-bold text-slate-700 mb-1">Zip Code</label>
+                            <input id="st-zip" type="text" value="${esc(zip)}" placeholder="05401" maxlength="10" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Site Contacts</span>
+                        <button type="button" onclick="addSiteContactRow()" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">
+                            <i class="fa-solid fa-plus mr-1"></i>Add Contact
+                        </button>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Primary Contact Name</label>
+                            <input id="st-contact" type="text" value="${esc(s?.Contact_Name || s?.Primary_Contact_Name || '')}"
+                                onblur="this.value=formatTitleCase(this.value)"
+                                placeholder="Jane Doe" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Primary Phone</label>
+                            <input id="st-phone" type="text" value="${esc(formatPhone(s?.Contact_Phone || s?.Primary_Contact_Phone || ''))}"
+                                oninput="this.value=formatPhone(this.value)"
+                                placeholder="802-555-0142" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                        </div>
+                        <div>
+                            <label class="block font-bold text-slate-700 mb-1">Primary Email</label>
+                            <input id="st-email" type="email" value="${esc(s?.Contact_Email || s?.Primary_Contact_Email || '')}"
+                                placeholder="name@company.com" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                        </div>
+                    </div>
+                    <div id="st-extra-contacts-wrap" class="space-y-2"></div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Contract Status</label>
+                        <select id="st-status" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
+                            <option value="Active" ${normalizeContractStatus(s?.Contract_Status) === 'Active' ? 'selected' : ''}>Active</option>
+                            <option value="Inactive" ${normalizeContractStatus(s?.Contract_Status) === 'Inactive' ? 'selected' : ''}>Inactive</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Visits / Year</label>
+                        <input id="st-visits-year" type="number" min="1" max="12" value="${esc(s?.Visits_Per_Year || '')}" placeholder="1–12" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Contract Start</label>
+                        <input id="st-start-date" type="date" value="${esc(toDateInputValue(s?.Contract_Start_Date))}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Contract End</label>
+                        <input id="st-end-date" type="date" value="${esc(toDateInputValue(s?.Contract_End_Date))}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                </div>
+
+                <div class="space-y-2">
+                    <label class="block font-bold text-slate-700">Visit Months</label>
+                    <div class="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
+                        ${MASTER_VISIT_MONTHS.map(m => `
+                            <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer hover:bg-slate-100">
+                                <input type="checkbox" class="st-visit-month rounded text-red-600" value="${m}" ${selectedMonths.has(m) ? 'checked' : ''}>
+                                <span class="font-semibold text-slate-700">${m}</span>
+                            </label>
+                        `).join('')}
+                    </div>
+                </div>
+
+                <div class="space-y-2">
+                    <label class="block font-bold text-slate-700">Contract Visit Types</label>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                        ${MASTER_VISIT_TYPES.map(vt => `
+                            <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer hover:bg-slate-100">
+                                <input type="checkbox" class="st-visit-type rounded text-red-600" value="${esc(vt)}" ${selectedTypes.has(vt) ? 'checked' : ''}>
+                                <span class="font-semibold text-slate-700">${esc(vt)}</span>
+                            </label>
+                        `).join('')}
+                    </div>
+                </div>
+
                 <div>
-                    <label class="block font-bold text-slate-700 mb-1">Customer Code (Spectrum)</label>
-                    <input id="st-cust-code" type="text" value="${esc(s?.Customer_Code || '')}" placeholder="e.g., 1001" oninput="syncSiteKeyPreview()" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Site Code (Spectrum)</label>
-                    <input id="st-site-code" type="text" value="${esc(s?.Site_Code || '')}" placeholder="e.g., 01" oninput="syncSiteKeyPreview()" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
-                </div>
-                <div class="sm:col-span-2">
-                    <label class="block font-bold text-slate-700 mb-1">Site Key *</label>
-                    <input id="st-key" type="text" value="${esc(s ? getSiteKey(s) : '')}" ${s ? 'readonly' : ''} placeholder="Auto-filled as CustomerCode-SiteCode (e.g., 1001-01)" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold ${s ? 'bg-slate-100 text-slate-500' : ''}">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Customer Name *</label>
-                    <input id="st-cust-name" type="text" value="${esc(s?.Customer_Name || '')}" placeholder="e.g., Champlain Medical" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Site Name *</label>
-                    <input id="st-site-name" type="text" value="${esc(s?.Site_Name || '')}" placeholder="e.g., Main Clinic" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div class="sm:col-span-2">
-                    <label class="block font-bold text-slate-700 mb-1">Site Address</label>
-                    <input id="st-address" type="text" value="${esc(s?.Site_Address || '')}" placeholder="123 Pearl St, Burlington, VT 05401" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Contact Name</label>
-                    <input id="st-contact" type="text" value="${esc(s?.Contact_Name || s?.Primary_Contact_Name || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Contact Phone</label>
-                    <input id="st-phone" type="text" value="${esc(s?.Contact_Phone || s?.Primary_Contact_Phone || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Contact Email</label>
-                    <input id="st-email" type="email" value="${esc(s?.Contact_Email || s?.Primary_Contact_Email || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Contract Status</label>
-                    <select id="st-status" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
-                        <option value="Active" ${(s?.Contract_Status || 'Active') === 'Active' ? 'selected' : ''}>Active</option>
-                        <option value="Inactive" ${s?.Contract_Status === 'Inactive' ? 'selected' : ''}>Inactive</option>
-                    </select>
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Contract Start Date</label>
-                    <input id="st-start-date" type="date" value="${esc(toDateInputValue(s?.Contract_Start_Date))}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Contract End Date</label>
-                    <input id="st-end-date" type="date" value="${esc(toDateInputValue(s?.Contract_End_Date))}" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    <label class="block font-bold text-slate-700 mb-1">Site Access Notes</label>
+                    <textarea id="st-access-notes" rows="2" placeholder="Check-in instructions, roof hatch keys, gate codes, parking..." class="w-full rounded-xl border border-slate-300 px-3 py-2">${esc(s?.Site_Access_Notes || '')}</textarea>
                 </div>
             </div>
         `;
@@ -683,28 +913,105 @@
             <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
             <button onclick="saveSite('${esc(siteId || '')}')" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold">Save Site</button>
         `;
-        openModal(s ? 'Edit Commercial Site' : 'Add Commercial Site', body, footer, 'max-w-2xl');
+        openModal(s ? 'Edit Commercial Site' : 'Add Commercial Site', body, footer, 'max-w-3xl');
+        renderExtraSiteContacts();
+    }
+
+    function showAddressLine2() {
+        document.getElementById('st-addr2-wrap')?.classList.remove('hidden');
+        document.getElementById('st-add-addr2-btn')?.classList.add('hidden');
+        document.getElementById('st-addr2')?.focus();
+    }
+
+    function renderExtraSiteContacts() {
+        const wrap = document.getElementById('st-extra-contacts-wrap');
+        if (!wrap) return;
+        if (modalAdditionalContacts.length === 0) {
+            wrap.innerHTML = '';
+            return;
+        }
+        wrap.innerHTML = modalAdditionalContacts.map((c, idx) => `
+            <div class="pt-2 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                <div class="sm:col-span-4">
+                    <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Additional Contact Name</label>
+                    <input type="text" value="${esc(c.name)}"
+                        oninput="modalAdditionalContacts[${idx}].name=this.value"
+                        onblur="this.value=formatTitleCase(this.value); modalAdditionalContacts[${idx}].name=this.value;"
+                        placeholder="Full Name" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                </div>
+                <div class="sm:col-span-3">
+                    <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Phone</label>
+                    <input type="text" value="${esc(formatPhone(c.phone))}"
+                        oninput="this.value=formatPhone(this.value); modalAdditionalContacts[${idx}].phone=this.value;"
+                        placeholder="802-555-0199" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                </div>
+                <div class="sm:col-span-4">
+                    <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Email</label>
+                    <input type="email" value="${esc(c.email)}"
+                        oninput="modalAdditionalContacts[${idx}].email=this.value"
+                        placeholder="email@company.com" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                </div>
+                <div class="sm:col-span-1 flex justify-end">
+                    <button type="button" onclick="removeSiteContactRow(${idx})" title="Remove Contact" class="p-2 rounded-lg text-rose-600 hover:bg-rose-100">
+                        <i class="fa-solid fa-trash-can"></i>
+                    </button>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function addSiteContactRow() {
+        modalAdditionalContacts.push({ name: '', phone: '', email: '' });
+        renderExtraSiteContacts();
+    }
+
+    function removeSiteContactRow(idx) {
+        modalAdditionalContacts.splice(idx, 1);
+        renderExtraSiteContacts();
     }
 
     function syncSiteKeyPreview() {
         const keyInput = document.getElementById('st-key');
         if (!keyInput || keyInput.readOnly) return;
-        const cc = document.getElementById('st-cust-code').value.trim();
-        const sc = document.getElementById('st-site-code').value.trim();
+        const cc = formatUpperCode(document.getElementById('st-cust-code').value);
+        const sc = formatUpperCode(document.getElementById('st-site-code').value);
         if (cc && sc) keyInput.value = `${cc}-${sc}`;
         else if (cc || sc) keyInput.value = cc || sc;
     }
 
     async function saveSite(siteId) {
-        const custCode = document.getElementById('st-cust-code').value.trim();
-        const siteCode = document.getElementById('st-site-code').value.trim();
+        const custCode = formatUpperCode(document.getElementById('st-cust-code').value);
+        const siteCode = formatUpperCode(document.getElementById('st-site-code').value);
         const custName = document.getElementById('st-cust-name').value.trim();
         const siteName = document.getElementById('st-site-name').value.trim();
-        let siteKey = document.getElementById('st-key').value.trim();
+        let siteKey = formatUpperCode(document.getElementById('st-key').value);
 
         if (!custName || !siteName) return showToast('Customer Name and Site Name are required.', 'error');
-        if (!siteKey) siteKey = (custCode && siteCode) ? `${custCode}-${siteCode}` : safeDocId(`${custName}_${siteName}`);
+        if (!siteKey) siteKey = (custCode && siteCode) ? `${custCode}-${siteCode}` : safeDocId(`${custName}_${siteName}`).toUpperCase();
 
+        const address1 = document.getElementById('st-addr1').value.trim();
+        const address2 = document.getElementById('st-addr2').value.trim();
+        const city = document.getElementById('st-city').value.trim();
+        const state = document.getElementById('st-state').value || 'VT';
+        const zip = document.getElementById('st-zip').value.trim();
+
+        const primaryName = formatTitleCase(document.getElementById('st-contact').value);
+        const primaryPhone = formatPhone(document.getElementById('st-phone').value);
+        const primaryEmail = document.getElementById('st-email').value.trim();
+
+        const additionalContacts = modalAdditionalContacts
+            .map(c => ({
+                name: formatTitleCase(c.name || ''),
+                phone: formatPhone(c.phone || ''),
+                email: String(c.email || '').trim()
+            }))
+            .filter(c => c.name || c.phone || c.email);
+
+        const visitMonths = Array.from(document.querySelectorAll('.st-visit-month:checked')).map(el => el.value);
+        const visitTypes = Array.from(document.querySelectorAll('.st-visit-type:checked')).map(el => el.value);
+        const visitsPerYearRaw = document.getElementById('st-visits-year').value.trim();
+
+        const combinedAddress = formatSiteAddress({ address1, address2, city, state, zip });
         const docId = siteId || safeDocId(siteKey);
         const data = {
             siteKey,
@@ -712,13 +1019,28 @@
             Site_Code: siteCode,
             Customer_Name: custName,
             Site_Name: siteName,
-            Site_Address: document.getElementById('st-address').value.trim(),
-            Contact_Name: document.getElementById('st-contact').value.trim(),
-            Contact_Phone: document.getElementById('st-phone').value.trim(),
-            Contact_Email: document.getElementById('st-email').value.trim(),
+            Site_Address_1: address1,
+            Site_Address_2: address2,
+            City: city,
+            State: state,
+            Zip_Code: zip,
+            Site_Address: combinedAddress,
+            Contact_Name: primaryName,
+            Contact_Phone: primaryPhone,
+            Contact_Email: primaryEmail,
+            Primary_Contact_Name: primaryName,
+            Primary_Contact_Phone: primaryPhone,
+            Primary_Contact_Email: primaryEmail,
+            additionalContacts,
+            Visits_Per_Year: visitsPerYearRaw ? Math.min(12, Math.max(1, parseInt(visitsPerYearRaw, 10) || 1)) : '',
+            visitMonths,
+            Visit_Months: visitMonths.join('; '),
+            visitTypes,
+            Visit_Types: visitTypes.join('; '),
             Contract_Start_Date: document.getElementById('st-start-date').value.trim(),
             Contract_End_Date: document.getElementById('st-end-date').value.trim(),
             Contract_Status: document.getElementById('st-status').value,
+            Site_Access_Notes: document.getElementById('st-access-notes').value.trim(),
             updatedAt: new Date().toISOString()
         };
 
@@ -763,103 +1085,240 @@
     function openEquipmentModal(eqId = null) {
         if (!selectedSiteKey) return showToast('Select a site first.', 'warning');
         const eq = eqId ? equipment.find(x => x.id === eqId) : null;
+        const currentSite = sites.find(s => getSiteKey(s) === selectedSiteKey);
         pendingDataPlatePhoto = eq?.dataPlatePhoto || '';
+
+        const siteVts = parseListField(currentSite?.visitTypes || currentSite?.Visit_Types);
+        modalSiteVisitTypes = siteVts.length > 0 ? siteVts : [...MASTER_VISIT_TYPES];
+
+        // Filters (1 to 4 rows)
+        const existingFilters = getUnitFiltersList(eq);
+        modalFilters = existingFilters.length > 0
+            ? existingFilters.slice(0, 4).map(f => ({ size: f.size || '', type: f.type || 'MERV 8', qty: f.qty || '' }))
+            : [{ size: '', type: 'MERV 8', qty: '' }];
+
+        // Belts (1 to 4 rows)
+        const existingBelts = getUnitBeltsList(eq);
+        modalBelts = existingBelts.length > 0
+            ? existingBelts.slice(0, 4).map(b => ({ size: formatBeltSize(b.size || ''), qty: b.qty || '' }))
+            : [{ size: '', qty: '' }];
+
+        // Additional Materials (1+ rows)
+        const existingMats = getUnitMaterialsList(eq);
+        modalMaterials = existingMats.length > 0
+            ? existingMats.map(m => ({ item: m.item || '', visitType: m.visitType || '' }))
+            : [{ item: '', visitType: '' }];
+
+        // Split System Indoor / Outdoor
+        modalOutdoorUnits = Array.isArray(eq?.outdoorUnits) && eq.outdoorUnits.length > 0
+            ? eq.outdoorUnits.map(u => ({ manufacturer: u.manufacturer || '', model: u.model || '', serial: u.serial || '' }))
+            : [{ manufacturer: eq?.Manufacturer || '', model: eq?.Model || '', serial: eq?.Serial || '' }];
+        modalIndoorUnits = Array.isArray(eq?.indoorUnits) && eq.indoorUnits.length > 0
+            ? eq.indoorUnits.map(u => ({ manufacturer: u.manufacturer || '', model: u.model || '', serial: u.serial || '' }))
+            : [{ manufacturer: '', model: '', serial: '' }];
+
+        // Walk-In Evaporators
+        modalEvaporatorUnits = Array.isArray(eq?.evaporatorUnits) && eq.evaporatorUnits.length > 0
+            ? eq.evaporatorUnits.map(u => ({ manufacturer: u.manufacturer || '', model: u.model || '', serial: u.serial || '' }))
+            : [{ manufacturer: '', model: '', serial: '' }];
+
+        // Refrigerants
+        const savedRefs = Array.isArray(eq?.refrigerants)
+            ? eq.refrigerants
+            : parseListField(eq?.Refrigerant_Type);
+        const masterRefSet = new Set(MASTER_REFRIGERANTS.map(r => r.toUpperCase()));
+        const checkedMasterRefs = new Set();
+        let otherRefVal = eq?.refrigerantOther || '';
+        savedRefs.forEach(r => {
+            const up = r.toUpperCase();
+            if (masterRefSet.has(up)) {
+                const match = MASTER_REFRIGERANTS.find(m => m.toUpperCase() === up);
+                if (match) checkedMasterRefs.add(match);
+            } else if (!otherRefVal && r) {
+                otherRefVal = r;
+            }
+        });
 
         const knownTypes = getKnownEquipmentTypes();
         const currentType = eq?.Equipment_Type || '';
         const isCustomType = Boolean(currentType && !knownTypes.includes(currentType));
 
         const body = `
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Unit Tag / Equipment ID *</label>
-                    <input id="eq-tag" type="text" value="${esc(eq?.Equipment_ID || '')}" placeholder="e.g., RTU-1, AHU-2" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold">
+            <div class="space-y-4 text-xs">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Unit Tag / Equipment ID *</label>
+                        <input id="eq-tag" type="text" value="${esc(eq?.Equipment_ID || '')}" placeholder="e.g., RTU-1, AHU#2"
+                            oninput="this.value=this.value.toUpperCase().replace(/[^A-Z0-9\\-# ]/g,'');"
+                            class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold uppercase">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Equipment Type *</label>
+                        <select id="eq-type-select" onchange="handleEqTypeChange(this.value)" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white font-semibold">
+                            <option value="">-- Select Equipment Type --</option>
+                            ${knownTypes.map(t => `<option value="${esc(t)}" ${currentType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+                            <option value="__CUSTOM__" ${isCustomType ? 'selected' : ''}>+ Add New...</option>
+                        </select>
+                        <input id="eq-type-custom" type="text" value="${esc(isCustomType ? currentType : '')}" placeholder="Type new Equipment Type..." class="mt-2 w-full rounded-xl border border-slate-300 px-3 py-2 ${isCustomType ? '' : 'hidden'}">
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Equipment Type *</label>
-                    <select id="eq-type-select" onchange="toggleCustomEqType(this.value)" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white font-semibold">
-                        <option value="">-- Select Equipment Type --</option>
-                        ${knownTypes.map(t => `<option value="${esc(t)}" ${currentType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
-                        <option value="__CUSTOM__" ${isCustomType || knownTypes.length === 0 ? 'selected' : ''}>+ Enter Custom Type...</option>
-                    </select>
-                    <input id="eq-type-custom" type="text" value="${esc(isCustomType ? currentType : '')}" placeholder="Type new Equipment Type..." class="mt-2 w-full rounded-xl border border-slate-300 px-3 py-2 ${isCustomType || knownTypes.length === 0 ? '' : 'hidden'}">
+
+                <!-- Standard Make / Model / Serial -->
+                <div id="eq-standard-mms" class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Manufacturer</label>
+                        <input id="eq-make" type="text" value="${esc(eq?.Manufacturer || '')}" placeholder="e.g., Carrier, Trane" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Model #</label>
+                        <input id="eq-model" type="text" value="${esc(eq?.Model || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Serial #</label>
+                        <input id="eq-serial" type="text" value="${esc(eq?.Serial || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Manufacturer</label>
-                    <input id="eq-make" type="text" value="${esc(eq?.Manufacturer || '')}" placeholder="e.g., Carrier, Trane" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+
+                <!-- Split System Indoor / Outdoor -->
+                <div id="eq-split-mms" class="hidden space-y-3 p-3.5 rounded-xl bg-blue-50/60 border border-blue-200">
+                    <div class="space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-blue-900">Indoor Unit(s)</span>
+                            <button type="button" onclick="addSplitUnitRow('indoor')" class="px-2.5 py-1 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-bold">
+                                <i class="fa-solid fa-plus mr-1"></i>Add Indoor Unit
+                            </button>
+                        </div>
+                        <div id="eq-indoor-units-wrap" class="space-y-2"></div>
+                    </div>
+                    <div class="pt-2 border-t border-blue-200 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-blue-900">Outdoor Unit(s)</span>
+                            <button type="button" onclick="addSplitUnitRow('outdoor')" class="px-2.5 py-1 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-bold">
+                                <i class="fa-solid fa-plus mr-1"></i>Add Outdoor Unit
+                            </button>
+                        </div>
+                        <div id="eq-outdoor-units-wrap" class="space-y-2"></div>
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Model #</label>
-                    <input id="eq-model" type="text" value="${esc(eq?.Model || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+
+                <!-- Walk-In Cooler/Freezer Condenser / Rack / Evaporator -->
+                <div id="eq-walkin-mms" class="hidden space-y-3 p-3.5 rounded-xl bg-cyan-50/60 border border-cyan-200">
+                    <div class="space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-cyan-900">Condenser</span>
+                            <label class="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white border border-cyan-300 cursor-pointer font-bold text-cyan-950">
+                                <input id="eq-walkin-rack" type="checkbox" ${eq?.isRackSystem ? 'checked' : ''} onchange="toggleWalkInRack(this.checked)" class="rounded text-red-600">
+                                <span>Rack System (No Dedicated Condenser)</span>
+                            </label>
+                        </div>
+                        <div id="eq-walkin-condenser-fields" class="grid grid-cols-1 sm:grid-cols-3 gap-2 ${eq?.isRackSystem ? 'hidden' : ''}">
+                            <input id="eq-cond-make" type="text" value="${esc(eq?.condenserUnit?.manufacturer || (!eq?.isRackSystem ? (eq?.Manufacturer || '') : ''))}" placeholder="Condenser Manufacturer" class="rounded-xl border border-slate-300 bg-white px-3 py-2">
+                            <input id="eq-cond-model" type="text" value="${esc(eq?.condenserUnit?.model || (!eq?.isRackSystem ? (eq?.Model || '') : ''))}" placeholder="Condenser Model #" class="rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                            <input id="eq-cond-serial" type="text" value="${esc(eq?.condenserUnit?.serial || (!eq?.isRackSystem ? (eq?.Serial || '') : ''))}" placeholder="Condenser Serial #" class="rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                        </div>
+                    </div>
+                    <div class="pt-2 border-t border-cyan-200 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-cyan-900">Evaporator(s)</span>
+                            <button type="button" onclick="addEvaporatorRow()" class="px-2.5 py-1 rounded-lg bg-cyan-700 hover:bg-cyan-800 text-white text-[11px] font-bold">
+                                <i class="fa-solid fa-plus mr-1"></i>Add Evaporator
+                            </button>
+                        </div>
+                        <div id="eq-evap-units-wrap" class="space-y-2"></div>
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Serial #</label>
-                    <input id="eq-serial" type="text" value="${esc(eq?.Serial || '')}" class="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono">
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Equipment Location</label>
+                        <input id="eq-location" type="text" value="${esc(eq?.Equipment_Location || eq?.Location || '')}" placeholder="e.g., Main Roof, Mech Room" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Area Served</label>
+                        <input id="eq-area-served" type="text" value="${esc(eq?.Area_Served || '')}" placeholder="e.g., East Wing, Lobby" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Equipment Location</label>
-                    <input id="eq-location" type="text" value="${esc(eq?.Equipment_Location || eq?.Location || '')}" placeholder="e.g., Main Roof, Mech Room" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+
+                <!-- Filters & Belts -->
+                <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div class="space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Filters (##x##x#, up to 3 decimals)</span>
+                            <button type="button" id="eq-add-filter-btn" onclick="addFilterRow()" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">
+                                <i class="fa-solid fa-plus mr-1"></i>Add Filter
+                            </button>
+                        </div>
+                        <div id="eq-filters-wrap" class="space-y-2"></div>
+                    </div>
+
+                    <div class="pt-2 border-t border-slate-200 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">Belts (ALL CAPS, no "-")</span>
+                            <button type="button" id="eq-add-belt-btn" onclick="addBeltRow()" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">
+                                <i class="fa-solid fa-plus mr-1"></i>Add Belt
+                            </button>
+                        </div>
+                        <div id="eq-belts-wrap" class="space-y-2"></div>
+                    </div>
+
+                    <div class="pt-2 border-t border-slate-200">
+                        <label class="block font-bold text-slate-700 mb-1">Filter / Belt Notes</label>
+                        <input id="eq-fb-notes" type="text" value="${esc(eq?.Filter_Belt_Notes || '')}" placeholder="Special media notes, washables, belt tensioning notes..." class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                    </div>
                 </div>
-                <div class="sm:col-span-2">
-                    <label class="block font-bold text-slate-700 mb-1">Area Served</label>
-                    <input id="eq-area-served" type="text" value="${esc(eq?.Area_Served || '')}" placeholder="e.g., East Wing, Lobby, 2nd Floor Offices" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+
+                <!-- Refrigerant Checkboxes -->
+                <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 block">Refrigerant Type(s)</span>
+                    <div class="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
+                        ${MASTER_REFRIGERANTS.map(r => `
+                            <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white cursor-pointer hover:bg-slate-100">
+                                <input type="checkbox" class="eq-ref-cb rounded text-red-600" value="${r}" ${checkedMasterRefs.has(r) ? 'checked' : ''}>
+                                <span class="font-mono font-bold text-slate-700">${r}</span>
+                            </label>
+                        `).join('')}
+                        <label class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white cursor-pointer hover:bg-slate-100">
+                            <input id="eq-ref-other-cb" type="checkbox" ${otherRefVal ? 'checked' : ''} onchange="toggleRefOtherInput(this.checked)" class="rounded text-red-600">
+                            <span class="font-bold text-slate-700">Other</span>
+                        </label>
+                    </div>
+                    <input id="eq-ref-other" type="text" value="${esc(otherRefVal)}" placeholder="Enter other refrigerant (one-off, not added to master list)..."
+                        class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono ${otherRefVal ? '' : 'hidden'}">
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Filter 1 Size / Type</label>
-                    <input id="eq-f1-size" type="text" value="${esc(eq?.Filter_1_Size_Type || eq?.Filter_Size || '')}" placeholder="e.g., 20x25x2 MERV 8" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+
+                <!-- Additional Materials Required -->
+                <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 block">Additional Materials Required</span>
+                            <span class="text-[10px] text-slate-500">Linked to contract visit types for Materials Pull List filtering.</span>
+                        </div>
+                        <button type="button" onclick="addMaterialRow()" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">
+                            <i class="fa-solid fa-plus mr-1"></i>Add Material
+                        </button>
+                    </div>
+                    <div id="eq-materials-wrap" class="space-y-2"></div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Filter 1 Qty</label>
-                    <input id="eq-f1-qty" type="text" value="${esc(eq?.Filter_1_Qty || eq?.Filter_Qty || '')}" placeholder="e.g., 4" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Fuel Source</label>
+                        <input id="eq-fuel" type="text" value="${esc(eq?.Fuel_Source || '')}" placeholder="e.g., Natural Gas, Propane, Electric" class="w-full rounded-xl border border-slate-300 px-3 py-2">
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Status</label>
+                        <select id="eq-status" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
+                            <option value="Active" ${(eq?.Equipment_Status || 'Active') === 'Active' ? 'selected' : ''}>Active</option>
+                            <option value="Decommissioned" ${eq?.Equipment_Status === 'Decommissioned' ? 'selected' : ''}>Decommissioned</option>
+                        </select>
+                    </div>
                 </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Filter 2 Size / Type</label>
-                    <input id="eq-f2-size" type="text" value="${esc(eq?.Filter_2_Size_Type || '')}" placeholder="Optional second filter" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Filter 2 Qty</label>
-                    <input id="eq-f2-qty" type="text" value="${esc(eq?.Filter_2_Qty || '')}" placeholder="e.g., 2" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Belt 1 Size</label>
-                    <input id="eq-b1-size" type="text" value="${esc(eq?.Belt_1_Size || eq?.Belt_Size || '')}" placeholder="e.g., A48" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Belt 1 Qty</label>
-                    <input id="eq-b1-qty" type="text" value="${esc(eq?.Belt_1_Qty || eq?.Belt_Qty || '')}" placeholder="e.g., 1" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Belt 2 Size</label>
-                    <input id="eq-b2-size" type="text" value="${esc(eq?.Belt_2_Size || '')}" placeholder="Optional second belt" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Belt 2 Qty</label>
-                    <input id="eq-b2-qty" type="text" value="${esc(eq?.Belt_2_Qty || '')}" placeholder="e.g., 1" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Refrigerant Type</label>
-                    <input id="eq-refrigerant" type="text" value="${esc(eq?.Refrigerant_Type || '')}" placeholder="e.g., R-410A, R-454B" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Fuel Source</label>
-                    <input id="eq-fuel" type="text" value="${esc(eq?.Fuel_Source || '')}" placeholder="e.g., Natural Gas, Propane, Electric" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div class="sm:col-span-2">
-                    <label class="block font-bold text-slate-700 mb-1">Additional Materials Required</label>
-                    <input id="eq-addl-materials" type="text" value="${esc(eq?.Additional_Materials_Required || '')}" placeholder="e.g., Pan tablets, coil cleaner, humidifier canister" class="w-full rounded-xl border border-slate-300 px-3 py-2">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Status</label>
-                    <select id="eq-status" class="w-full rounded-xl border border-slate-300 px-3 py-2 bg-white">
-                        <option value="Active" ${(eq?.Equipment_Status || 'Active') === 'Active' ? 'selected' : ''}>Active</option>
-                        <option value="Decommissioned" ${eq?.Equipment_Status === 'Decommissioned' ? 'selected' : ''}>Decommissioned</option>
-                    </select>
-                </div>
+
                 <div>
                     <label class="block font-bold text-slate-700 mb-1">Unit Data Plate Photo</label>
                     <input type="file" accept="image/*" capture="environment" onchange="handleDataPlateUpload(event)" class="w-full text-[11px] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-900 file:text-white file:font-bold">
                 </div>
-                <div id="eq-photo-preview-wrap" class="sm:col-span-2 ${pendingDataPlatePhoto ? '' : 'hidden'}">
+                <div id="eq-photo-preview-wrap" class="${pendingDataPlatePhoto ? '' : 'hidden'}">
                     <div class="flex items-center gap-3 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
                         <img id="eq-photo-preview" src="${pendingDataPlatePhoto}" alt="Data Plate Preview" class="w-20 h-20 rounded-lg object-cover border border-slate-200">
                         <div class="flex-1 text-[11px] text-slate-600">Data plate photo attached (auto-compressed for cloud sync).</div>
@@ -873,14 +1332,248 @@
             <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
             <button onclick="saveEquipment('${esc(eqId || '')}')" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold">Save Equipment</button>
         `;
-        openModal(eq ? `Edit ${eq.Equipment_ID}` : 'Add Equipment Unit', body, footer, 'max-w-2xl');
+        openModal(eq ? `Edit ${eq.Equipment_ID}` : 'Add Equipment Unit', body, footer, 'max-w-3xl');
+
+        renderModalFilters();
+        renderModalBelts();
+        renderModalMaterials();
+        renderSplitUnitRows();
+        renderEvaporatorRows();
+        handleEqTypeChange(isCustomType ? '__CUSTOM__' : currentType);
     }
 
-    function toggleCustomEqType(val) {
+    function handleEqTypeChange(val) {
         const customInput = document.getElementById('eq-type-custom');
-        if (!customInput) return;
-        customInput.classList.toggle('hidden', val !== '__CUSTOM__');
-        if (val === '__CUSTOM__') customInput.focus();
+        if (customInput) {
+            customInput.classList.toggle('hidden', val !== '__CUSTOM__');
+            if (val === '__CUSTOM__') customInput.focus();
+        }
+        const norm = normalizeType(val === '__CUSTOM__' ? (customInput?.value || '') : val);
+        const isSplit = norm === 'split system';
+        const isWalkIn = norm === 'walk-in cooler/freezer';
+
+        document.getElementById('eq-standard-mms')?.classList.toggle('hidden', isSplit || isWalkIn);
+        document.getElementById('eq-split-mms')?.classList.toggle('hidden', !isSplit);
+        document.getElementById('eq-walkin-mms')?.classList.toggle('hidden', !isWalkIn);
+    }
+
+    function toggleWalkInRack(isRack) {
+        document.getElementById('eq-walkin-condenser-fields')?.classList.toggle('hidden', isRack);
+    }
+
+    function toggleRefOtherInput(checked) {
+        const el = document.getElementById('eq-ref-other');
+        if (!el) return;
+        el.classList.toggle('hidden', !checked);
+        if (checked) el.focus();
+    }
+
+    function renderSplitUnitRows() {
+        const renderGroup = (list, kind, wrapId) => {
+            const wrap = document.getElementById(wrapId);
+            if (!wrap) return;
+            wrap.innerHTML = list.map((u, idx) => `
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                    <input type="text" value="${esc(u.manufacturer)}" placeholder="Manufacturer"
+                        oninput="updateSplitUnit('${kind}', ${idx}, 'manufacturer', this.value)"
+                        class="sm:col-span-4 rounded-xl border border-slate-300 bg-white px-3 py-2">
+                    <input type="text" value="${esc(u.model)}" placeholder="Model #"
+                        oninput="updateSplitUnit('${kind}', ${idx}, 'model', this.value)"
+                        class="sm:col-span-4 rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                    <input type="text" value="${esc(u.serial)}" placeholder="Serial #"
+                        oninput="updateSplitUnit('${kind}', ${idx}, 'serial', this.value)"
+                        class="${list.length > 1 ? 'sm:col-span-3' : 'sm:col-span-4'} rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                    ${list.length > 1 ? `
+                        <button type="button" onclick="removeSplitUnit('${kind}', ${idx})" class="sm:col-span-1 p-2 rounded-lg text-rose-600 hover:bg-rose-100 flex justify-center">
+                            <i class="fa-solid fa-trash-can"></i>
+                        </button>
+                    ` : ''}
+                </div>
+            `).join('');
+        };
+        renderGroup(modalIndoorUnits, 'indoor', 'eq-indoor-units-wrap');
+        renderGroup(modalOutdoorUnits, 'outdoor', 'eq-outdoor-units-wrap');
+    }
+
+    function addSplitUnitRow(kind) {
+        (kind === 'indoor' ? modalIndoorUnits : modalOutdoorUnits).push({ manufacturer: '', model: '', serial: '' });
+        renderSplitUnitRows();
+    }
+
+    function updateSplitUnit(kind, idx, field, val) {
+        const list = kind === 'indoor' ? modalIndoorUnits : modalOutdoorUnits;
+        if (list[idx]) list[idx][field] = val;
+    }
+
+    function removeSplitUnit(kind, idx) {
+        const list = kind === 'indoor' ? modalIndoorUnits : modalOutdoorUnits;
+        if (list.length > 1) {
+            list.splice(idx, 1);
+            renderSplitUnitRows();
+        }
+    }
+
+    function renderEvaporatorRows() {
+        const wrap = document.getElementById('eq-evap-units-wrap');
+        if (!wrap) return;
+        wrap.innerHTML = modalEvaporatorUnits.map((u, idx) => `
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                <input type="text" value="${esc(u.manufacturer)}" placeholder="Evap Manufacturer"
+                    oninput="modalEvaporatorUnits[${idx}].manufacturer=this.value"
+                    class="sm:col-span-4 rounded-xl border border-slate-300 bg-white px-3 py-2">
+                <input type="text" value="${esc(u.model)}" placeholder="Evap Model #"
+                    oninput="modalEvaporatorUnits[${idx}].model=this.value"
+                    class="sm:col-span-4 rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                <input type="text" value="${esc(u.serial)}" placeholder="Evap Serial #"
+                    oninput="modalEvaporatorUnits[${idx}].serial=this.value"
+                    class="${modalEvaporatorUnits.length > 1 ? 'sm:col-span-3' : 'sm:col-span-4'} rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                ${modalEvaporatorUnits.length > 1 ? `
+                    <button type="button" onclick="removeEvaporatorRow(${idx})" class="sm:col-span-1 p-2 rounded-lg text-rose-600 hover:bg-rose-100 flex justify-center">
+                        <i class="fa-solid fa-trash-can"></i>
+                    </button>
+                ` : ''}
+            </div>
+        `).join('');
+    }
+
+    function addEvaporatorRow() {
+        modalEvaporatorUnits.push({ manufacturer: '', model: '', serial: '' });
+        renderEvaporatorRows();
+    }
+
+    function removeEvaporatorRow(idx) {
+        if (modalEvaporatorUnits.length > 1) {
+            modalEvaporatorUnits.splice(idx, 1);
+            renderEvaporatorRows();
+        }
+    }
+
+    function renderModalFilters() {
+        const wrap = document.getElementById('eq-filters-wrap');
+        const addBtn = document.getElementById('eq-add-filter-btn');
+        if (addBtn) addBtn.classList.toggle('hidden', modalFilters.length >= 4);
+        if (!wrap) return;
+
+        wrap.innerHTML = modalFilters.map((f, idx) => `
+            <div class="grid grid-cols-12 gap-2 items-center">
+                <div class="col-span-5">
+                    <input type="text" value="${esc(f.size)}" placeholder="e.g., 20x25x2 or 16.5x20.25x2"
+                        oninput="modalFilters[${idx}].size=this.value"
+                        onblur="this.value=formatFilterSize(this.value); modalFilters[${idx}].size=this.value;"
+                        class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono">
+                </div>
+                <div class="col-span-4">
+                    <select onchange="modalFilters[${idx}].type=this.value" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-semibold">
+                        ${MASTER_FILTER_TYPES.map(opt => `<option value="${opt}" ${(f.type || 'MERV 8') === opt ? 'selected' : ''}>${opt}</option>`).join('')}
+                    </select>
+                </div>
+                <div class="${modalFilters.length > 1 ? 'col-span-2' : 'col-span-3'}">
+                    <input type="number" min="0" value="${esc(f.qty)}" placeholder="Qty"
+                        oninput="modalFilters[${idx}].qty=this.value"
+                        class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-mono">
+                </div>
+                ${modalFilters.length > 1 ? `
+                    <button type="button" onclick="removeFilterRow(${idx})" class="col-span-1 p-2 rounded-lg text-rose-600 hover:bg-rose-100 flex justify-center">
+                        <i class="fa-solid fa-trash-can"></i>
+                    </button>
+                ` : ''}
+            </div>
+        `).join('');
+    }
+
+    function addFilterRow() {
+        if (modalFilters.length >= 4) return;
+        modalFilters.push({ size: '', type: 'MERV 8', qty: '' });
+        renderModalFilters();
+    }
+
+    function removeFilterRow(idx) {
+        if (modalFilters.length > 1) {
+            modalFilters.splice(idx, 1);
+            renderModalFilters();
+        }
+    }
+
+    function renderModalBelts() {
+        const wrap = document.getElementById('eq-belts-wrap');
+        const addBtn = document.getElementById('eq-add-belt-btn');
+        if (addBtn) addBtn.classList.toggle('hidden', modalBelts.length >= 4);
+        if (!wrap) return;
+
+        wrap.innerHTML = modalBelts.map((b, idx) => `
+            <div class="grid grid-cols-12 gap-2 items-center">
+                <div class="col-span-8">
+                    <input type="text" value="${esc(b.size)}" placeholder="e.g., A48, BX52"
+                        oninput="this.value=this.value.toUpperCase().replace(/-/g,''); modalBelts[${idx}].size=this.value;"
+                        class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono uppercase">
+                </div>
+                <div class="${modalBelts.length > 1 ? 'col-span-3' : 'col-span-4'}">
+                    <input type="number" min="0" value="${esc(b.qty)}" placeholder="Qty"
+                        oninput="modalBelts[${idx}].qty=this.value"
+                        class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-mono">
+                </div>
+                ${modalBelts.length > 1 ? `
+                    <button type="button" onclick="removeBeltRow(${idx})" class="col-span-1 p-2 rounded-lg text-rose-600 hover:bg-rose-100 flex justify-center">
+                        <i class="fa-solid fa-trash-can"></i>
+                    </button>
+                ` : ''}
+            </div>
+        `).join('');
+    }
+
+    function addBeltRow() {
+        if (modalBelts.length >= 4) return;
+        modalBelts.push({ size: '', qty: '' });
+        renderModalBelts();
+    }
+
+    function removeBeltRow(idx) {
+        if (modalBelts.length > 1) {
+            modalBelts.splice(idx, 1);
+            renderModalBelts();
+        }
+    }
+
+    function renderModalMaterials() {
+        const wrap = document.getElementById('eq-materials-wrap');
+        if (!wrap) return;
+
+        wrap.innerHTML = modalMaterials.map((m, idx) => {
+            const opts = [...modalSiteVisitTypes];
+            if (m.visitType && !opts.includes(m.visitType)) opts.push(m.visitType);
+            return `
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                    <div class="sm:col-span-7">
+                        <input type="text" value="${esc(m.item)}" placeholder="e.g., Condensate pan tablets, coil cleaner..."
+                            oninput="modalMaterials[${idx}].item=this.value"
+                            class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
+                    </div>
+                    <div class="${modalMaterials.length > 1 ? 'sm:col-span-4' : 'sm:col-span-5'}">
+                        <select onchange="modalMaterials[${idx}].visitType=this.value" class="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-semibold">
+                            <option value="">-- Select Visit Type --</option>
+                            ${opts.map(vt => `<option value="${esc(vt)}" ${m.visitType === vt ? 'selected' : ''}>${esc(vt)}</option>`).join('')}
+                        </select>
+                    </div>
+                    ${modalMaterials.length > 1 ? `
+                        <button type="button" onclick="removeMaterialRow(${idx})" class="sm:col-span-1 p-2 rounded-lg text-rose-600 hover:bg-rose-100 flex justify-center">
+                            <i class="fa-solid fa-trash-can"></i>
+                        </button>
+                    ` : ''}
+                </div>
+            `;
+        }).join('');
+    }
+
+    function addMaterialRow() {
+        modalMaterials.push({ item: '', visitType: '' });
+        renderModalMaterials();
+    }
+
+    function removeMaterialRow(idx) {
+        if (modalMaterials.length > 1) {
+            modalMaterials.splice(idx, 1);
+            renderModalMaterials();
+        }
     }
 
     function compressImageToDataUrl(file, maxDim = 900, quality = 0.72) {
@@ -938,7 +1631,7 @@
     }
 
     async function saveEquipment(eqId) {
-        const tag = document.getElementById('eq-tag').value.trim();
+        const tag = formatUnitTag(document.getElementById('eq-tag').value);
         const selType = document.getElementById('eq-type-select').value;
         const eqType = selType === '__CUSTOM__'
             ? document.getElementById('eq-type-custom').value.trim()
@@ -947,39 +1640,127 @@
         if (!tag) return showToast('Unit Tag / Equipment ID is required.', 'error');
         if (!eqType) return showToast('Equipment Type is required.', 'error');
 
+        // Validate & clean filters
+        const cleanedFilters = [];
+        for (const f of modalFilters) {
+            const size = formatFilterSize(f.size);
+            const qty = String(f.qty || '').trim();
+            const type = f.type || 'MERV 8';
+            if (!size && !qty) continue;
+            if (size && !isValidFilterSize(size)) {
+                return showToast(`Invalid filter size "${size}". Use format ##x##x# (up to 3 decimals per dimension).`, 'error');
+            }
+            cleanedFilters.push({ size, type, qty });
+        }
+
+        // Clean belts
+        const cleanedBelts = modalBelts
+            .map(b => ({ size: formatBeltSize(b.size), qty: String(b.qty || '').trim() }))
+            .filter(b => b.size || b.qty);
+
+        // Clean refrigerants
+        const selectedRefs = Array.from(document.querySelectorAll('.eq-ref-cb:checked')).map(el => el.value);
+        const otherChecked = document.getElementById('eq-ref-other-cb')?.checked;
+        const refOther = otherChecked ? document.getElementById('eq-ref-other').value.trim() : '';
+        const allRefs = [...selectedRefs, ...(refOther ? [refOther] : [])];
+
+        // Clean additional materials
+        const cleanedMaterials = modalMaterials
+            .map(m => ({ item: String(m.item || '').trim(), visitType: String(m.visitType || '').trim() }))
+            .filter(m => m.item);
+
+        // Make/Model/Serial based on type
+        const typeNorm = normalizeType(eqType);
+        let Manufacturer = document.getElementById('eq-make').value.trim();
+        let Model = document.getElementById('eq-model').value.trim();
+        let Serial = document.getElementById('eq-serial').value.trim();
+        let indoorUnits = [];
+        let outdoorUnits = [];
+        let isRackSystem = false;
+        let condenserUnit = null;
+        let evaporatorUnits = [];
+
+        if (typeNorm === 'split system') {
+            indoorUnits = modalIndoorUnits
+                .map(u => ({ manufacturer: u.manufacturer.trim(), model: u.model.trim(), serial: u.serial.trim() }))
+                .filter(u => u.manufacturer || u.model || u.serial);
+            outdoorUnits = modalOutdoorUnits
+                .map(u => ({ manufacturer: u.manufacturer.trim(), model: u.model.trim(), serial: u.serial.trim() }))
+                .filter(u => u.manufacturer || u.model || u.serial);
+            const primary = outdoorUnits[0] || indoorUnits[0] || { manufacturer: '', model: '', serial: '' };
+            Manufacturer = primary.manufacturer;
+            Model = primary.model;
+            Serial = primary.serial;
+        } else if (typeNorm === 'walk-in cooler/freezer') {
+            isRackSystem = Boolean(document.getElementById('eq-walkin-rack')?.checked);
+            if (!isRackSystem) {
+                condenserUnit = {
+                    manufacturer: document.getElementById('eq-cond-make').value.trim(),
+                    model: document.getElementById('eq-cond-model').value.trim(),
+                    serial: document.getElementById('eq-cond-serial').value.trim()
+                };
+            }
+            evaporatorUnits = modalEvaporatorUnits
+                .map(u => ({ manufacturer: u.manufacturer.trim(), model: u.model.trim(), serial: u.serial.trim() }))
+                .filter(u => u.manufacturer || u.model || u.serial);
+            if (isRackSystem) {
+                Manufacturer = 'Rack';
+                Model = evaporatorUnits[0]?.model || '';
+                Serial = evaporatorUnits[0]?.serial || '';
+            } else {
+                Manufacturer = condenserUnit?.manufacturer || '';
+                Model = condenserUnit?.model || '';
+                Serial = condenserUnit?.serial || '';
+            }
+        }
+
+        const f1 = cleanedFilters[0] || null;
+        const f2 = cleanedFilters[1] || null;
+        const b1 = cleanedBelts[0] || null;
+        const b2 = cleanedBelts[1] || null;
+        const f1Str = f1 ? [f1.size, f1.type].filter(Boolean).join(' ') : '';
+        const f2Str = f2 ? [f2.size, f2.type].filter(Boolean).join(' ') : '';
+
         const eqLocation = document.getElementById('eq-location').value.trim();
         const areaServed = document.getElementById('eq-area-served').value.trim();
-        const f1Size = document.getElementById('eq-f1-size').value.trim();
-        const f1Qty = document.getElementById('eq-f1-qty').value.trim();
-        const b1Size = document.getElementById('eq-b1-size').value.trim();
-        const b1Qty = document.getElementById('eq-b1-qty').value.trim();
 
         const docId = eqId || safeDocId(`${selectedSiteKey}__${tag}`);
         const data = {
             siteKey: selectedSiteKey,
             Equipment_ID: tag,
             Equipment_Type: eqType,
-            Manufacturer: document.getElementById('eq-make').value.trim(),
-            Model: document.getElementById('eq-model').value.trim(),
-            Serial: document.getElementById('eq-serial').value.trim(),
+            Manufacturer,
+            Model,
+            Serial,
+            indoorUnits,
+            outdoorUnits,
+            isRackSystem,
+            condenserUnit,
+            evaporatorUnits,
             Equipment_Location: eqLocation,
             Location: eqLocation,
             Area_Served: areaServed,
-            Filter_1_Size_Type: f1Size,
-            Filter_1_Qty: f1Qty,
-            Filter_2_Size_Type: document.getElementById('eq-f2-size').value.trim(),
-            Filter_2_Qty: document.getElementById('eq-f2-qty').value.trim(),
-            Belt_1_Size: b1Size,
-            Belt_1_Qty: b1Qty,
-            Belt_2_Size: document.getElementById('eq-b2-size').value.trim(),
-            Belt_2_Qty: document.getElementById('eq-b2-qty').value.trim(),
-            Refrigerant_Type: document.getElementById('eq-refrigerant').value.trim(),
+            filters: cleanedFilters,
+            belts: cleanedBelts,
+            Filter_Belt_Notes: document.getElementById('eq-fb-notes').value.trim(),
+            Filter_1_Size_Type: f1Str,
+            Filter_1_Qty: f1?.qty || '',
+            Filter_2_Size_Type: f2Str,
+            Filter_2_Qty: f2?.qty || '',
+            Belt_1_Size: b1?.size || '',
+            Belt_1_Qty: b1?.qty || '',
+            Belt_2_Size: b2?.size || '',
+            Belt_2_Qty: b2?.qty || '',
+            Filter_Size: f1Str,
+            Filter_Qty: f1?.qty || '',
+            Belt_Size: b1?.size || '',
+            Belt_Qty: b1?.qty || '',
+            refrigerants: selectedRefs,
+            refrigerantOther: refOther,
+            Refrigerant_Type: allRefs.join(', '),
             Fuel_Source: document.getElementById('eq-fuel').value.trim(),
-            Additional_Materials_Required: document.getElementById('eq-addl-materials').value.trim(),
-            Filter_Size: f1Size,
-            Filter_Qty: f1Qty,
-            Belt_Size: b1Size,
-            Belt_Qty: b1Qty,
+            additionalMaterials: cleanedMaterials,
+            Additional_Materials_Required: cleanedMaterials.map(m => m.visitType ? `${m.item} (${m.visitType})` : m.item).join('; '),
             Equipment_Status: document.getElementById('eq-status').value,
             dataPlatePhoto: pendingDataPlatePhoto || '',
             updatedAt: new Date().toISOString()
@@ -1025,7 +1806,8 @@
                 );
 
         editingUnitTasks = source.map((t, idx) => ({
-            Visit_Type: t.Visit_Type || 'All',
+            Visit_Type: t.Visit_Type || 'Annual',
+            Component: t.Component || '',
             Task_Order: parseInt(t.Task_Order, 10) || (idx + 1),
             Task_Group_Mode: t.Task_Group_Mode || 'Combined_Checkbox',
             Task_Description: t.Task_Description || '',
@@ -1071,15 +1853,23 @@
                         ${editingUnitTasks.map((t, idx) => `
                             <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
                                 <div class="grid grid-cols-12 gap-2 items-center">
-                                    <div class="col-span-4 sm:col-span-3">
+                                    <div class="col-span-5 sm:col-span-3">
                                         <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Visit Type *</label>
-                                        <input type="text" value="${esc(t.Visit_Type)}" oninput="updateUnitTaskField(${idx}, 'Visit_Type', this.value)" placeholder="Cooling / Heating / All" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white font-semibold">
+                                        <select onchange="updateUnitTaskField(${idx}, 'Visit_Type', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white font-semibold">
+                                            ${[...new Set([...MASTER_VISIT_TYPES, ...(t.Visit_Type ? [t.Visit_Type] : [])])].map(vt => `<option value="${esc(vt)}" ${t.Visit_Type === vt ? 'selected' : ''}>${esc(vt)}</option>`).join('')}
+                                        </select>
+                                    </div>
+                                    <div class="col-span-4 sm:col-span-2">
+                                        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Component</label>
+                                        <select onchange="updateUnitTaskField(${idx}, 'Component', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white font-semibold">
+                                            ${TASK_COMPONENT_OPTIONS.map(c => `<option value="${c}" ${(t.Component || '') === c ? 'selected' : ''}>${c || 'All'}</option>`).join('')}
+                                        </select>
                                     </div>
                                     <div class="col-span-3 sm:col-span-2">
                                         <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Order</label>
                                         <input type="number" value="${esc(t.Task_Order)}" oninput="updateUnitTaskField(${idx}, 'Task_Order', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white font-mono">
                                     </div>
-                                    <div class="col-span-4 sm:col-span-6">
+                                    <div class="col-span-10 sm:col-span-4">
                                         <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Group Mode</label>
                                         <select onchange="updateUnitTaskField(${idx}, 'Task_Group_Mode', this.value)" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white">
                                             <option value="Combined_Checkbox" ${t.Task_Group_Mode === 'Combined_Checkbox' ? 'selected' : ''}>Combined_Checkbox</option>
@@ -1088,7 +1878,7 @@
                                             <option value="Combustion_Analysis" ${t.Task_Group_Mode === 'Combustion_Analysis' ? 'selected' : ''}>Combustion_Analysis</option>
                                         </select>
                                     </div>
-                                    <div class="col-span-1 flex justify-end pt-4">
+                                    <div class="col-span-2 sm:col-span-1 flex justify-end pt-4">
                                         <button type="button" onclick="deleteUnitTaskRow(${idx})" title="Delete Task" class="p-2 rounded-lg text-rose-600 hover:bg-rose-100">
                                             <i class="fa-solid fa-trash-can"></i>
                                         </button>
@@ -1126,7 +1916,8 @@
 
     function addUnitTaskRow() {
         editingUnitTasks.push({
-            Visit_Type: 'Cooling',
+            Visit_Type: 'Cool',
+            Component: '',
             Task_Order: editingUnitTasks.length + 1,
             Task_Group_Mode: 'Combined_Checkbox',
             Task_Description: '',
@@ -1154,6 +1945,7 @@
         const cleaned = editingUnitTasks.map((t, idx) => ({
             Equipment_Type: eq.Equipment_Type || '',
             Visit_Type: String(t.Visit_Type || '').trim(),
+            Component: String(t.Component || '').trim(),
             Task_Order: parseInt(t.Task_Order, 10) || (idx + 1),
             Task_Group_Mode: t.Task_Group_Mode || 'Combined_Checkbox',
             Task_Description: String(t.Task_Description || '').trim(),
@@ -1474,7 +2266,7 @@
                         <div class="text-[10px] font-bold uppercase text-slate-400">Customer &amp; Site</div>
                         <div class="text-base font-extrabold text-slate-900">${esc(site ? site.Customer_Name : siteKey)}</div>
                         ${site?.Site_Name ? `<div class="font-bold text-slate-700">${esc(site.Site_Name)}</div>` : ''}
-                        ${site?.Site_Address ? `<div class="text-slate-600">${esc(site.Site_Address)}</div>` : ''}
+                        ${formatSiteAddress(site) ? `<div class="text-slate-600">${esc(formatSiteAddress(site))}</div>` : ''}
                     </div>
                     <div class="space-y-1">
                         <div class="text-[10px] font-bold uppercase text-slate-400">Contract Information</div>
@@ -1497,10 +2289,6 @@
             </div>
         `;
         window.print();
-    }
-</script>
-</body>
-</html>
     }
 </script>
 </body>

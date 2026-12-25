@@ -1,5 +1,5 @@
 /* =====================================================================
-   1. FIREBASE CONFIGURATION (PASTE YOUR KEYS HERE)
+1. FIREBASE CONFIGURATION (PASTE YOUR KEYS HERE)
    ===================================================================== */
 const firebaseConfig = {
     apiKey: "AIzaSyDDZFIH-4EkZ3vXvRvKkQPEOwzk1_MuxZ0",
@@ -17,7 +17,7 @@ const db = firebase.firestore();
 db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
 
 /* =========================================================================
-   COMPANY BRANDING & GLOBAL STATE
+   COMPANY BRANDING, MASTER LISTS & GLOBAL STATE
    ========================================================================= */
 const COMPANY_INFO = {
     name: 'New England Air Systems',
@@ -27,6 +27,72 @@ const COMPANY_INFO = {
 
 const STORAGE_USER_KEY = 'neas_pm_user_id';
 window.currentUserProfile = null;
+
+const MASTER_EQUIPMENT_TYPES = [
+    'Package Unit',
+    'Chiller',
+    'Circulator Pump',
+    'Cooling Tower',
+    'Split System',
+    'Reach-In Cooler/Freezer',
+    'Unit Heater/Furnace',
+    'Water Heater',
+    'Exhaust Fan',
+    'Fan Coil Unit',
+    'Boiler',
+    'Heat Pump',
+    'HRU/ERU/MAU',
+    'Ice Machine',
+    'AHU',
+    'Refrigeration Rack',
+    'Radiant/Tube Heater',
+    'Walk-In Cooler/Freezer',
+    'BFP'
+];
+
+const MASTER_VISIT_TYPES = [
+    'Visual',
+    'Annual',
+    'Heat',
+    'Cool',
+    'Spring Cooling Tower',
+    'Fall Cooling Tower',
+    'Refrigeration Diagnostic',
+    'Refrigeration Walk-Thru',
+    'Special'
+];
+
+const MASTER_VISIT_MONTHS = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+];
+
+const MASTER_STATES = ['VT', 'NH', 'NY', 'MA'];
+
+const MASTER_FILTER_TYPES = [
+    'MERV 8',
+    'MERV 11',
+    'MERV 13',
+    'MERV 15',
+    'HEPA',
+    'Special'
+];
+
+const MASTER_REFRIGERANTS = [
+    'R-454B',
+    'R-32',
+    'R-410A',
+    'R-22',
+    'R-448A',
+    'R-404A',
+    'R-290',
+    'R-744',
+    'R-134A',
+    'R-407C',
+    'R-422B'
+];
+
+const TASK_COMPONENT_OPTIONS = ['', 'Outdoor', 'Indoor', 'Condenser', 'Evaporator'];
 
 function getCompanyLogoSvg(cls = 'h-10') {
     const heightOnly = String(cls || 'h-10').replace(/\bw-\S+/g, '').trim() || 'h-10';
@@ -88,7 +154,7 @@ function injectGlobalUiStyles() {
 }
 
 /* =========================================================================
-   UTILITIES
+   UTILITIES & STANDARDIZED DATA FORMATTERS
    ========================================================================= */
 function esc(str) {
     return String(str === null || str === undefined ? '' : str)
@@ -126,6 +192,122 @@ function normalizeType(str) {
     return String(str || '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+function formatUpperCode(val) {
+    return String(val || '').trim().toUpperCase();
+}
+
+function formatUnitTag(val) {
+    return String(val || '').toUpperCase().replace(/[^A-Z0-9\-# ]/g, '').trim();
+}
+
+function formatBeltSize(val) {
+    return String(val || '').toUpperCase().replace(/-/g, '').trim();
+}
+
+function formatTitleCase(val) {
+    return String(val || '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .replace(/(^|[\s\-'])([a-zA-Z])/g, (_, sep, ch) => sep + ch.toUpperCase());
+}
+
+function formatPhone(val) {
+    const digits = String(val || '').replace(/\D/g, '').slice(0, 10);
+    if (!digits) return '';
+    if (digits.length <= 3) return digits;
+    if (digits.length <= 6) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+    return `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`;
+}
+
+function formatFilterSize(val) {
+    return String(val || '')
+        .trim()
+        .replace(/\s*[xX×]\s*/g, 'x')
+        .replace(/[^0-9.x]/g, '');
+}
+
+function isValidFilterSize(val) {
+    const cleaned = formatFilterSize(val);
+    if (!cleaned) return true;
+    return /^\d{1,2}(\.\d{1,3})?x\d{1,2}(\.\d{1,3})?x\d{1,2}(\.\d{1,3})?$/.test(cleaned);
+}
+
+function parseFilterSizeAndType(raw) {
+    const str = String(raw || '').trim();
+    if (!str) return { size: '', type: 'MERV 8' };
+    let type = 'MERV 8';
+    let remainder = str;
+    for (const opt of MASTER_FILTER_TYPES) {
+        const re = new RegExp(`\\b${opt.replace(/\s+/g, '\\s*')}\\b`, 'i');
+        if (re.test(remainder)) {
+            type = opt;
+            remainder = remainder.replace(re, '').trim();
+            break;
+        }
+    }
+    return { size: formatFilterSize(remainder), type };
+}
+
+function getSeasonalInspectionLabel(dateOrMonth) {
+    if (!dateOrMonth) return 'Preventative Maintenance Inspection';
+    let monthIdx = -1;
+    const raw = String(dateOrMonth).trim();
+
+    if (typeof dateOrMonth === 'number' && dateOrMonth >= 1 && dateOrMonth <= 12) {
+        monthIdx = dateOrMonth - 1;
+    } else if (/^\d{4}-\d{2}-\d{2}/.test(raw)) {
+        monthIdx = Number(raw.slice(5, 7)) - 1;
+    } else {
+        const abbr = raw.slice(0, 3).toLowerCase();
+        monthIdx = MASTER_VISIT_MONTHS.findIndex(m => m.toLowerCase() === abbr);
+        if (monthIdx === -1) {
+            const parsed = new Date(raw);
+            if (!Number.isNaN(parsed.getTime())) monthIdx = parsed.getMonth();
+        }
+    }
+
+    if (monthIdx === 11 || monthIdx === 0 || monthIdx === 1) return 'Winter Inspection';
+    if (monthIdx >= 2 && monthIdx <= 4) return 'Spring Inspection';
+    if (monthIdx >= 5 && monthIdx <= 7) return 'Summer Inspection';
+    if (monthIdx >= 8 && monthIdx <= 10) return 'Fall Inspection';
+    return 'Preventative Maintenance Inspection';
+}
+
+function formatSiteAddress(site) {
+    if (!site) return '';
+    const streetParts = [site.address1 || site.Site_Address_1, site.address2 || site.Site_Address_2]
+        .map(s => String(s || '').trim())
+        .filter(Boolean);
+    const city = String(site.city || site.City || '').trim();
+    const state = String(site.state || site.State || '').trim();
+    const zip = String(site.zip || site.Zip_Code || '').trim();
+    const cityStateZip = [city, [state, zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+    const combined = [...streetParts, cityStateZip].filter(Boolean).join(', ');
+    return combined || String(site.Site_Address || site.address || '').trim();
+}
+
+function getSiteContacts(site) {
+    if (!site) return [];
+    const list = [];
+    const pName = String(site.Primary_Contact_Name || site.primaryContactName || '').trim();
+    const pPhone = String(site.Primary_Contact_Phone || site.primaryContactPhone || '').trim();
+    const pEmail = String(site.Primary_Contact_Email || site.primaryContactEmail || '').trim();
+    if (pName || pPhone || pEmail) {
+        list.push({ name: pName, phone: pPhone, email: pEmail, isPrimary: true });
+    }
+    if (Array.isArray(site.additionalContacts)) {
+        site.additionalContacts.forEach(c => {
+            const name = String(c?.name || '').trim();
+            const phone = String(c?.phone || '').trim();
+            const email = String(c?.email || '').trim();
+            if (name || phone || email) {
+                list.push({ name, phone, email, isPrimary: false });
+            }
+        });
+    }
+    return list;
+}
+
 function matchesSearchQuery(fields, query) {
     const q = String(query || '').trim().toLowerCase();
     if (!q) return true;
@@ -145,6 +327,11 @@ function getStatusBadgeClass(status) {
 
 function isAdmin() {
     return window.currentUserProfile?.role === 'Office Admin';
+}
+
+function isHomePage() {
+    const p = (window.location.pathname || '').toLowerCase();
+    return p.endsWith('/home.html') || p === 'home.html';
 }
 
 /* =========================================================================
@@ -241,6 +428,10 @@ function buildSidebarLinksHtml(activePage, admin) {
         `<span id="${badgeId}" class="hidden ml-auto px-2 py-0.5 rounded-full text-[10px] font-extrabold leading-none ${colorCls}"></span>`;
 
     const primaryLinks = [
+        `<a href="home.html" class="${linkCls('home')}">
+            <i class="fa-solid fa-house w-4 text-center"></i>
+            <span>Home</span>
+        </a>`,
         `<a href="index.html" class="${linkCls('workorders')}">
             <i class="fa-solid fa-clipboard-list w-4 text-center"></i>
             <span>Work Orders</span>
@@ -309,15 +500,18 @@ function buildSidebarLinksHtml(activePage, admin) {
 }
 
 function setSidebarBadge(id, count) {
-    const el = document.getElementById(id);
-    if (!el) return;
-    if (count > 0) {
-        el.textContent = String(count);
-        el.classList.remove('hidden');
-    } else {
-        el.textContent = '';
-        el.classList.add('hidden');
-    }
+    const ids = [id, id.replace(/^nav-badge-/, 'home-badge-')];
+    ids.forEach(targetId => {
+        const el = document.getElementById(targetId);
+        if (!el) return;
+        if (count > 0) {
+            el.textContent = String(count);
+            el.classList.remove('hidden');
+        } else {
+            el.textContent = '';
+            el.classList.add('hidden');
+        }
+    });
 }
 
 function subscribeSidebarBadges() {
@@ -371,8 +565,7 @@ function subscribeSidebarBadges() {
             setSidebarBadge('nav-badge-changes', pendingCount);
         }, (err) => console.error(err));
 
-        // Parts Queue sidebar badge
-db.collection('partsRequests').onSnapshot((snap) => {
+        db.collection('partsRequests').onSnapshot((snap) => {
             const count = snap.docs.filter(d => {
                 const st = String(d.data()?.status || 'Pending').trim().toLowerCase();
                 return st !== 'closed';
@@ -401,12 +594,17 @@ function toggleMobileSidebar(forceOpen = null) {
 }
 
 /* =========================================================================
-   AUTHENTICATION (PIN SIGN-IN) & PAGE SHELL BOOTSTRAP
+   AUTHENTICATION (SESSION-ONLY PIN SIGN-IN) & PAGE SHELL BOOTSTRAP
    ========================================================================= */
 function signOutUser() {
+    sessionStorage.removeItem(STORAGE_USER_KEY);
     localStorage.removeItem(STORAGE_USER_KEY);
     window.currentUserProfile = null;
-    window.location.reload();
+    if (isHomePage()) {
+        window.location.reload();
+    } else {
+        window.location.href = 'home.html';
+    }
 }
 
 function renderPinLoginScreen(onSuccess) {
@@ -509,7 +707,8 @@ function renderPinLoginScreen(onSuccess) {
                 return;
             }
 
-            localStorage.setItem(STORAGE_USER_KEY, match.id);
+            localStorage.removeItem(STORAGE_USER_KEY);
+            sessionStorage.setItem(STORAGE_USER_KEY, match.id);
             window.currentUserProfile = match;
             onSuccess();
         } catch (err) {
@@ -523,7 +722,7 @@ function renderPinLoginScreen(onSuccess) {
     const setupBtn = document.getElementById('setup-admin-btn');
     if (setupBtn) {
         setupBtn.addEventListener('click', async () => {
-            const name = (document.getElementById('setup-admin-name').value || '').trim();
+            const name = formatTitleCase(document.getElementById('setup-admin-name').value || '');
             const pin = (document.getElementById('setup-admin-pin').value || '').trim();
             if (!name || !/^\d{4,6}$/.test(pin)) {
                 return showToast('Enter a name and a 4–6 digit PIN.', 'error');
@@ -538,7 +737,8 @@ function renderPinLoginScreen(onSuccess) {
                 createdAt: new Date().toISOString()
             };
             await db.collection('users').doc(id).set(profile);
-            localStorage.setItem(STORAGE_USER_KEY, id);
+            localStorage.removeItem(STORAGE_USER_KEY);
+            sessionStorage.setItem(STORAGE_USER_KEY, id);
             window.currentUserProfile = profile;
             onSuccess();
         });
@@ -555,7 +755,7 @@ function renderAppShell({ activePage, title, subtitle, adminOnly, onReady }) {
 
             <aside id="app-sidebar" class="fixed lg:sticky top-0 left-0 z-50 h-screen w-64 shrink-0 bg-slate-900 text-white flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-200">
                 <div class="p-4 border-b border-slate-800 flex items-center justify-between gap-2">
-                    <a href="index.html" class="block flex-1 min-w-0">
+                    <a href="home.html" class="block flex-1 min-w-0">
                         ${getCompanyLogoSvg('max-h-20 object-left')}
                     </a>
                     <button onclick="toggleMobileSidebar(false)" class="lg:hidden p-1.5 text-slate-400 hover:text-white shrink-0">
@@ -627,7 +827,7 @@ function renderAppShell({ activePage, title, subtitle, adminOnly, onReady }) {
                     <i class="fa-solid fa-lock text-3xl text-slate-400"></i>
                     <p class="text-sm font-extrabold text-slate-900">Office Admin Access Required</p>
                     <p class="text-slate-500">This page is restricted to Office Administrators.</p>
-                    <a href="index.html" class="inline-block px-4 py-2 rounded-xl bg-slate-900 text-white font-bold">Return to Work Orders</a>
+                    <a href="home.html" class="inline-block px-4 py-2 rounded-xl bg-slate-900 text-white font-bold">Return to Home</a>
                 </div>
             `;
         }
@@ -643,7 +843,17 @@ async function initPage(config) {
     injectGlobalUiStyles();
 
     const start = () => renderAppShell(config);
-    const savedId = localStorage.getItem(STORAGE_USER_KEY);
+    const afterLogin = () => {
+        if (!isHomePage()) {
+            window.location.href = 'home.html';
+        } else {
+            start();
+        }
+    };
+
+    // Clear any legacy localStorage login so every fresh browser session prompts for PIN
+    localStorage.removeItem(STORAGE_USER_KEY);
+    const savedId = sessionStorage.getItem(STORAGE_USER_KEY);
 
     if (savedId) {
         try {
@@ -659,11 +869,12 @@ async function initPage(config) {
         } catch (err) {
             console.error('Session restore failed:', err);
         }
-        localStorage.removeItem(STORAGE_USER_KEY);
+        sessionStorage.removeItem(STORAGE_USER_KEY);
     }
 
-    renderPinLoginScreen(start);
+    renderPinLoginScreen(afterLogin);
 }
+
 /* =====================================================================
    GLOBAL SCROLL-TO-TOP (ALL PAGES & MODALS)
    ===================================================================== */
